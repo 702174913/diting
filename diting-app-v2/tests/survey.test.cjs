@@ -69,7 +69,6 @@ function uploadHarness(options = {}) {
       releaseChosenFile() {},
     },
     '@/utils/h5Auth': { requireH5Login: () => true },
-    '@/utils/demo': { DEMO_MODE: false },
     '@/utils/consentGate': { hasFullAccess: () => true },
     '@/utils/share': { useShareContent: () => () => ({}) },
     '@/utils/survey': survey,
@@ -230,35 +229,6 @@ test('题目接口失败时不打开问卷，无法进行下一步', async () =>
   assert.equal(h.state.surveyVisible.value, false)
   assert.equal(h.state.sheetVisible.value, false)
   assert.equal(h.state.surveyQuestions.value.length, 0)
-})
-
-test('演示模式：绕过登录与积分预检，但仍不真的提交', async () => {
-  const h = uploadHarness({
-    deps: { '@/utils/demo': { DEMO_MODE: true } },
-  })
-  assert.match(h.source, /DEMO_MODE/)
-  assert.match(h.source, /\[demo\] 弹框答案/)
-  const demoBlock = h.source.indexOf('if (DEMO_MODE)')
-  const loginGate = h.source.indexOf(`if (!requireH5Login(userStore.token, 'upload'))`, demoBlock)
-  assert.ok(demoBlock > 0 && loginGate > demoBlock, '演示分支必须在登录门禁之前短路')
-  // 开关本身必须同时受 DEV 与环境变量约束：生产包里不可能被打开
-  const demo = fs.readFileSync(path.join(SRC, 'utils/demo.ts'), 'utf8')
-  assert.match(demo, /import\.meta\.env\.DEV/)
-  assert.match(demo, /VITE_DEMO_MODE === 'true'/)
-
-  // 演示模式提交：只打日志，不调上传与质检接口
-  let submitted = 0
-  h.deps['@/api/qc'].submitAnalyze = async () => {
-    submitted++
-    return { id: 1 }
-  }
-  h.deps['@/api/upload'].uploadAudio = async () => {
-    throw new Error('演示模式不应上传')
-  }
-  h.state.pendingFiles.value = [{ name: 'a.mp3', path: 'p1', size: 1024 }]
-  await h.state.confirmUpload()
-  assert.equal(submitted, 0)
-  assert.match(h.toasts.join('|'), /演示模式/)
 })
 
 test('确认上传：录音与图片分别上传后提交质检，答案随任务提交', async () => {

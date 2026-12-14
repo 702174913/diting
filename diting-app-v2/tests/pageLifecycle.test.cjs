@@ -30,7 +30,6 @@ function pageHarness(page, options = {}) {
     // 冷启动授权门禁：本文件测的是上传/记录流程，按「已同意」处理
     '@/utils/consentGate': { hasFullAccess: () => true },
     '@/utils/share': { useShareContent: () => () => ({}) },
-    '@/utils/demo': { DEMO_MODE: false },
     '@/api/record': {
       fetchTaskStatus: async () => {
         requests++

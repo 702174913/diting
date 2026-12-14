@@ -27,10 +27,9 @@ import { MAX_IMAGES, chooseAudioFile, chooseImages, isImage, releaseChosenFile }
 import shieldSage from '@/static/icons/shield-sage.png'
 import SurveySheet from '@/components/SurveySheet.vue'
 import { requireH5Login } from '@/utils/h5Auth'
-import { DEMO_MODE } from '@/utils/demo'
 import { hasFullAccess } from '@/utils/consentGate'
 import type { SurveyPicks, SurveyQuestion } from '@/utils/survey'
-import { toAnswerList, toPopupAnswers } from '@/utils/survey'
+import { toPopupAnswers } from '@/utils/survey'
 import { useShareContent } from '@/utils/share'
 import { fetchPoints } from '@/api/points'
 
@@ -96,17 +95,14 @@ function canChangeFiles() {
 
 /** 选录音：替换已选的那一段，已选图片照旧带上，两类可以一起交 */
 async function chooseFile() {
-  if (!canChangeFiles() || !ensureConsent() || (!DEMO_MODE && !requireH5Login(userStore.token, 'upload'))) {
+  if (!canChangeFiles() || !ensureConsent() || !requireH5Login(userStore.token, 'upload')) {
     return
   }
   // #ifndef H5
-  // 演示模式跳过登录：只为了能走到问卷与同意弹层，不会真的提交
-  if (!DEMO_MODE) {
-    const signed = await userStore.ensureLogin()
-    if (!signed) {
-      uni.showToast({ title: '请先登录后再上传', icon: 'none' })
-      return
-    }
+  const signed = await userStore.ensureLogin()
+  if (!signed) {
+    uni.showToast({ title: '请先登录后再上传', icon: 'none' })
+    return
   }
   // #endif
   // H5 文件选择器必须在点击事件的用户激活期内立即打开，不能先 await 网络预检。
@@ -141,16 +137,14 @@ async function chooseFile() {
 
 /** 选图片：最多 9 张，可多选；与已选图片合并（重复路径只留一份），已选录音照旧保留 */
 async function chooseImageFiles() {
-  if (!canChangeFiles() || !ensureConsent() || (!DEMO_MODE && !requireH5Login(userStore.token, 'upload'))) {
+  if (!canChangeFiles() || !ensureConsent() || !requireH5Login(userStore.token, 'upload')) {
     return
   }
   // #ifndef H5
-  if (!DEMO_MODE) {
-    const signed = await userStore.ensureLogin()
-    if (!signed) {
-      uni.showToast({ title: '请先登录后再上传', icon: 'none' })
-      return
-    }
+  const signed = await userStore.ensureLogin()
+  if (!signed) {
+    uni.showToast({ title: '请先登录后再上传', icon: 'none' })
+    return
   }
   // #endif
   const slots = MAX_IMAGES - imageSelected.value.length
@@ -182,7 +176,7 @@ async function chooseImageFiles() {
 async function checkAudioLimit(file: ChosenFile) {
   try {
     const duration = file.durationMs ?? await readAudioDurationMs(file)
-    if (!Number.isFinite(duration) || duration <= 0) {
+    if (duration === null || !Number.isFinite(duration) || duration <= 0) {
       throw new Error('无法读取录音时长，请换一个受支持的录音文件后重试')
     }
     file.durationMs = duration
@@ -252,17 +246,6 @@ async function confirmUpload() {
   }
   if (!ensureConsent()) {
     sheetVisible.value = false
-    return
-  }
-  if (DEMO_MODE) {
-    // 演示模式不提交：答案只打到控制台，避免造出一条「看起来成功」的假任务
-    sheetVisible.value = false
-    console.warn('[demo] 弹框答案', toAnswerList(surveyAnswers.value, surveyQuestions.value))
-    uni.showToast({
-      title: `演示模式：已收集 ${toAnswerList(surveyAnswers.value, surveyQuestions.value).length}/${surveyQuestions.value.length} 题，未提交`,
-      icon: 'none',
-      duration: 2500,
-    })
     return
   }
   if (!requireH5Login(userStore.token, 'upload')) {

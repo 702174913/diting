@@ -13,6 +13,8 @@ export interface ChosenFile {
   size: number
   /** 本地解析得到的录音时长；图片不需要 */
   durationMs?: number
+  /** H5 端浏览器 File 对象：本地解析录音时长（readAudioDurationMs）用；小程序端没有 */
+  blob?: Blob
 }
 
 /** 选择后统一判定图片，页面逻辑与选择列表使用同一格式口径。 */
@@ -82,7 +84,7 @@ export function chooseAudioFile(): Promise<ChosenFile> {
       if (!file.size || file.size > MAX_AUDIO_BYTES) {
         throw new Error(`录音为空或超过 ${Math.round(MAX_AUDIO_BYTES / 1024 / 1024)}MB，请重新选择`)
       }
-      return { path: URL.createObjectURL(file), name: file.name, size: file.size }
+      return { path: URL.createObjectURL(file), name: file.name, size: file.size, blob: file }
     })
   }
   // #endif
