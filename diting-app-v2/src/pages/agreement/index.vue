@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 用户协议正文（S19）：冷启动授权页与注册页共用的协议清单，公开访问，无需登录。
- * 数量由后台 `/configure/list` 决定，前端不写死。
+ * 数量由后端 `/api/legal/{key}` 固定清单决定，前端不写死。
  * 正文是 admin 后台富文本维护的 HTML，原样渲染。
  */
 import { onLoad, onShareAppMessage } from '@dcloudio/uni-app'
@@ -48,7 +48,7 @@ onLoad(async (query) => {
     <view v-if="detail" class="agreement-body">
       <text class="agreement-kicker">谛听 · 用户协议</text>
       <text class="agreement-title">{{ detail.title }}</text>
-      <text class="agreement-version">版本 V{{ detail.version }}</text>
+      <text class="agreement-version">{{ detail.version ? `更新于 ${detail.version.slice(0, 10)}` : '' }}</text>
       <rich-text class="agreement-content" :nodes="detail.contentHtml" />
     </view>
     <view v-else class="agreement-state">

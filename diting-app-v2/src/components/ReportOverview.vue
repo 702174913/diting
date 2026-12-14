@@ -22,7 +22,7 @@ const sentenceCount = computed(() => props.report.sentenceCount ?? props.report.
       </view>
       <view class="rep-head">
         <text class="rep-num">{{ headline }}</text>
-        <text class="rep-sub">编号 {{ report.reportNo }} · {{ formatDuration(report.durationSec) }}</text>
+        <text class="rep-sub">编号 {{ report.reportNo }} · {{ formatDuration(report.durationSec ?? 0) }}</text>
       </view>
     </view>
     <view class="rep-stats">

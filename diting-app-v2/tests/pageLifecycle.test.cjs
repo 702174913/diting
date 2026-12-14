@@ -13,6 +13,7 @@ function pageHarness(page, options = {}) {
   const timeouts = new Set()
   const toasts = []
   const navigations = []
+  const documents = []
   const store = { token: 'user-token', userInfo: { id: 7 }, ensureLogin: options.login || (async () => true) }
   class ApiError extends Error {
     constructor(code, message) {
@@ -35,18 +36,38 @@ function pageHarness(page, options = {}) {
         requests++
         return { status: options.status || 'TRANSCRIBING' }
       },
+      fetchReport: async () => ({ id: 12, taskStatus: 'COMPLETED', status: null, reportVersionId: null, sentences: [] }),
+      fetchAssets: async () => [],
+      fetchExportPdfBytes: async () => new Uint8Array([37, 80, 68, 70, 45]),
+      fetchOriginalBytes: async () => new Uint8Array([1, 2, 3]),
+      createReportToken: async () => ({ fileName: '【递听】DT-20261206-000002.pdf', viewUrl: '/api/client/qc/report/T/v.pdf', downloadUrl: '/api/client/qc/report/T/d.pdf?download=1' }),
+      absoluteReportUrl: path => `https://example.test${path}`,
+      validateDownloadedPdf: async () => {},
       ...options.recordApi,
     },
+    '@/api/qc': {
+      submitAnalyze: async () => ({ id: 88, status: 'PENDING' }),
+      confirmSpeakerMapping: options.confirmSpeakerMapping || (async () => ({ id: 12 })),
+      createReportToken: async () => ({ fileName: '【递听】DT-20261206-000002.pdf', viewUrl: '/api/client/qc/report/T/v.pdf', downloadUrl: '/api/client/qc/report/T/d.pdf?download=1' }),
+      ...options.qcApi,
+    },
+    '@/api/points': { fetchPoints: async () => ({ balance: 100, checkedInToday: false, checkinReward: 5, qcCostPerMinute: 0, qcMinCharge: 0, ocrCostPerImage: 0, pdfDownloadCost: 5 }) },
     '@/api/request': { ApiError },
-    '@/api/upload': options.uploadApi || {},
+    '@/api/upload': {
+      uploadAudio: async () => ({ id: 7, kind: 'AUDIO', durationSeconds: 60 }),
+      uploadImages: async files => files.map((_, index) => ({ id: 20 + index, kind: 'IMAGE' })),
+      validateAudioFile() {},
+      ...options.uploadApi,
+    },
     '@/api/question': { fetchSurveyQuestions: async () => [] },
     '@/utils/audioDuration': { readAudioDurationMs: options.readAudioDurationMs || (async () => 60_000) },
     '@/utils/errors': { messageOf: () => '加载失败，请重试' },
-    '@/utils/idempotency': { newIdempotencyKey: () => `upload-${Math.random()}` },
     '@/utils/choose': {
-      MAX_IMAGES: 6,
-      isImage: file => /\.(?:png|jpg)$/i.test(file.name),
+      MAX_IMAGES: 9,
+      isImage: file => /\.(?:png|jpe?g|webp)$/i.test(file.name),
       releaseChosenFile() {},
+      chooseAudioFile: async () => null,
+      chooseImages: async () => [],
       ...options.chooseApi,
     },
   }
@@ -67,7 +88,11 @@ function pageHarness(page, options = {}) {
       // 导出/下载的进度反馈：真实 uni 两个都要有，存根必须跟上，否则 mock 比线上“宽容”
       showLoading: options => toasts.push(options),
       hideLoading() {},
-      downloadFile() {},
+      downloadFile(options) {
+        documents.push(options.url)
+        options.success?.({ tempFilePath: '/tmp/report.pdf', statusCode: 200 })
+      },
+      openDocument(options) { documents.push(`open:${options.filePath}`) },
       navigateTo: options => navigations.push(options.url),
       switchTab: options => navigations.push(options.url),
       redirectTo: options => navigations.push(options.url),
@@ -113,51 +138,37 @@ function pageHarness(page, options = {}) {
     requests: () => requests,
     toasts,
     navigations,
+    documents,
     template: descriptor.template.content,
   }
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-test('提交响应丢失后先回列表确认，不重复登记任务', async () => {
-  let signs = 0
-  let puts = 0
-  let completes = 0
-  let quotaChecks = 0
-  const submissions = []
+test('提交失败（网络丢失响应）后文件保留可重试，不冒充成功', async () => {
+  let attempts = 0
   const h = pageHarness('upload', {
-    uploadApi: {
-      fetchQuota: async () => ({ remaining: ++quotaChecks === 1 ? 1 : 0, maxRecordingSeconds: 600 }),
-      signUpload: async () => ({ uploadId: ++signs }),
-      uploadRaw: async () => { puts++ },
-      completeUpload: async () => {
-        completes++
-        return { durationMs: 1000 }
-      },
-      submitTask: async (ids, duration, _token, key) => {
-        submissions.push({ ids: [...ids], duration, key })
-        if (submissions.length === 1) {
+    qcApi: {
+      submitAnalyze: async () => {
+        attempts++
+        if (attempts === 1) {
           throw new Error('response lost')
         }
-        return 88
+        return { id: 88, status: 'PENDING' }
       },
     },
   })
-  h.state.pendingFiles.value = [{ name: 'audio.m4a', path: 'memory/audio', size: 123 }]
+  h.state.pendingFiles.value = [{ name: 'a.mp3', path: 'memory/audio', size: 123 }]
   await h.state.confirmUpload()
-  assert.equal(h.state.attempt.value.submitted, true)
+  assert.equal(attempts, 1)
+  // 失败不清理待传文件，用户可直接重试
   assert.equal(h.state.pendingFiles.value.length, 1)
-  h.state.removeFile('memory/audio')
-  assert.equal(h.state.pendingFiles.value.length, 1)
+  assert.match(h.toasts.at(-1).title, /加载失败|网络/)
   await h.state.confirmUpload()
-  assert.equal(signs, 1)
-  assert.equal(puts, 1)
-  assert.equal(completes, 1)
-  assert.equal(quotaChecks, 1)
-  assert.equal(submissions.length, 1)
-  assert.equal(h.state.attempt.value, null)
+  assert.equal(attempts, 2)
+  assert.equal(h.state.pendingFiles.value.length, 0)
   h.runTimeouts()
-  assert.deepEqual(h.navigations, ['/pages/history/index'])
+  assert.deepEqual(h.navigations, ['/pages/report/detail?id=88'])
 })
 
 test('报告仅对404显示不存在，网络错误保留重试入口', async () => {
@@ -179,43 +190,95 @@ test('报告仅对404显示不存在，网络错误保留重试入口', async ()
   assert.match(h.template, /@click="retryReport"/)
 })
 
-test('导出轮询超时后继续查询已有作业，不重复创建', async () => {
-  let creates = 0
-  let waits = 0
-  const ids = []
-  const h = pageHarness('report', {
-    recordApi: {
-      createExport: async () => ({ exportId: ++creates }),
-      waitExport: async (id) => {
-        ids.push(id)
-        return ++waits === 1 ? null : { status: 'COMPLETED', fileType: 'pdf' }
-      },
-      fetchExportDownload: async () => ({ downloadUrl: 'https://example.test/file' }),
-    },
-  })
-  h.state.report.value = { id: 12, reportVersionId: 4, status: 'PUBLISHED' }
-  await h.state.save(false)
-  await h.state.save(false)
-  assert.equal(creates, 1)
-  assert.deepEqual(ids, [1, 1])
+test('导出 PDF：点击即领 report-token 并按完整地址下载', async () => {
+  const h = pageHarness('report')
+  h.state.report.value = { id: 12, reportNo: 'DT-20261206-12', reportVersionId: 4, status: 'PUBLISHED', latestStatus: 'PUBLISHED', taskStatus: 'COMPLETED' }
+  await h.state.exportReport(false)
+  // 先按短链地址下载，再打开下载到的临时文件
+  assert.deepEqual(h.documents, [
+    'https://example.test/api/client/qc/report/T/d.pdf?download=1',
+    'open:/tmp/report.pdf',
+  ])
+  assert.ok(h.toasts.some(item => item.title === '正在生成…'))
+  assert.ok(h.toasts.some(item => item.title === '正在下载…'))
 })
 
-test('记录页 WAITING_ROLE 继续轮询，且不要求用户确认角色', async () => {
+test('未发布的报告不能导出，不假报成功', async () => {
+  const h = pageHarness('report')
+  h.state.report.value = { id: 12, status: null, reportVersionId: null, taskStatus: 'TRANSCRIBING' }
+  await h.state.exportReport(false)
+  assert.equal(h.documents.length, 0)
+  assert.match(h.toasts.at(-1).title, /完成后才能保存/)
+})
+
+test('记录页 WAITING_SPEAKER 停止轮询并展示说话人确认卡', async () => {
   const h = pageHarness('report', {
-    status: 'WAITING_ROLE',
+    status: 'WAITING_SPEAKER',
     recordApi: {
-      fetchReport: async () => ({ id: 12, taskStatus: 'WAITING_ROLE', status: null, reportVersionId: null }),
+      fetchReport: async () => ({
+        id: 12, taskStatus: 'WAITING_SPEAKER', status: null, reportVersionId: null,
+        needsSpeakerMapping: true,
+        speakers: [
+          { speakerId: '1', sampleText: '你好', summary: '', segmentCount: 2 },
+          { speakerId: '2', sampleText: '喂', summary: '', segmentCount: 2 },
+        ],
+      }),
       fetchAssets: async () => [],
     },
   })
   await h.hooks.onLoad({ id: '12' })
   h.hooks.onShow()
+  // 直接推进一次轮询：立即 tick 的异步链在 setImmediate 前就应完成
   await flush()
-  assert.equal(h.requests(), 1)
+  assert.equal(h.state.taskStatus.value, 'WAITING_SPEAKER',
+    `taskStatus=${h.state.taskStatus.value} timers=${h.timers.size}`)
+  // 等待确认说话人：轮询停掉，交给用户动作
+  assert.equal(h.timers.size, 0, `timers=${h.timers.size} taskStatus=${h.state.taskStatus.value}`)
+  assert.equal(h.state.waitingSpeakers.value, true)
+  assert.match(h.template, /确认角色，开始质检/)
+  h.hooks.onUnload()
+})
+
+test('确认说话人后轮询重启并拉最新状态', async () => {
+  const mappings = []
+  const statusCalls = []
+  let status = 'WAITING_SPEAKER'
+  const h = pageHarness('report', {
+    recordApi: {
+      fetchTaskStatus: async () => {
+        statusCalls.push(status)
+        return { status }
+      },
+      fetchReport: async () => ({
+        id: 12, taskStatus: status, status: null, reportVersionId: null,
+        needsSpeakerMapping: status === 'WAITING_SPEAKER',
+        speakers: [{ speakerId: '1', sampleText: '你好', summary: '', segmentCount: 2 }],
+      }),
+      fetchAssets: async () => [],
+    },
+    qcApi: {
+      confirmSpeakerMapping: async (id, mapping) => {
+        mappings.push({ id, mapping })
+        status = 'TRANSCRIBING'
+        return { id }
+      },
+    },
+  })
+  await h.hooks.onLoad({ id: '12' })
+  h.hooks.onShow()
+  await flush()
+  // 直接推进一次轮询：等待确认说话人是暂停点，tick 后定时器必须清空
+  await h.state.polling.tick()
+  await flush()
+  assert.equal(h.timers.size, 0,
+    `timers=${h.timers.size} taskStatus=${h.state.taskStatus.value} picks=${JSON.stringify(h.state.speakerPicks.value)} statusCalls=${JSON.stringify(statusCalls)}`)
+  assert.deepEqual({ ...h.state.speakerPicks.value }, { '1': 'agent' })
+
+  await h.state.confirmSpeakers()
+  // mapping 对象来自 setup 实例的 realm，经 JSON 往返后再比较结构
+  assert.deepEqual(JSON.parse(JSON.stringify(mappings)), [{ id: 12, mapping: { '1': 'agent' } }])
+  // 确认动作显式重启轮询：任务继续推进
   assert.equal(h.timers.size, 1)
-  assert.equal(h.state.taskStatus.value, 'WAITING_ROLE')
-  assert.match(h.template, /<ProcessingCard/)
-  assert.doesNotMatch(h.template, /needsRoleConfirm|去确认说话人角色/)
   h.hooks.onUnload()
 })
 
@@ -226,7 +289,6 @@ test('录音与图片可以一起交：选一种不清空另一种', async () =>
       releaseChosenFile: file => released.push(file.path),
       chooseAudioFile: async () => ({ name: 'call.m4a', path: 'blob:audio', size: 20 }),
     },
-    uploadApi: { fetchQuota: async () => ({ remaining: 1, maxRecordingSeconds: 600 }) },
   })
 
   // 已有图片时选录音：录音排在最前，图片照旧保留，摘要同时列出两类
@@ -235,13 +297,9 @@ test('录音与图片可以一起交：选一种不清空另一种', async () =>
   assert.equal(h.state.pendingFiles.value.map(file => file.name).join(','), 'call.m4a,1.png')
   assert.equal(h.state.pendingSummary.value, '录音 1 个（call.m4a），图片 1 张')
   assert.deepEqual(released, [])
-
-  // 提交结果未确认时仍不允许改动本批文件：换掉的会话不能丢
-  h.state.attempt.value = { key: 'k', ownerId: 7, submitted: true, uploads: [] }
-  assert.equal(h.state.canChangeFiles(), false)
 })
 
-test('选中超长录音立即拦截，保留之前的文件且不上传 OSS', async () => {
+test('选中超长录音立即拦截，保留之前的文件且不上传', async () => {
   const released = []
   const h = pageHarness('upload', {
     chooseApi: {
@@ -249,7 +307,6 @@ test('选中超长录音立即拦截，保留之前的文件且不上传 OSS', a
       releaseChosenFile: file => released.push(file.path),
     },
     readAudioDurationMs: async () => 600_001,
-    uploadApi: { fetchQuota: async () => ({ remaining: 1, maxRecordingSeconds: 600 }) },
   })
   h.state.pendingFiles.value = [{ name: 'old.mp3', path: 'blob:old', size: 100, durationMs: 10_000 }]
   await h.state.chooseFile()
@@ -258,90 +315,46 @@ test('选中超长录音立即拦截，保留之前的文件且不上传 OSS', a
   assert.match(h.toasts.at(-1).title, /超过 600 秒/)
 })
 
-test('恰好达到上限可上传，提交任务时带上声明时长与问卷作答', async () => {
+test('提交任务时带上弹框作答；答案提交后清空', async () => {
   const submissions = []
   const h = pageHarness('upload', {
-    uploadApi: {
-      fetchQuota: async () => ({ remaining: 1, maxRecordingSeconds: 600 }),
-      signUpload: async () => ({ uploadId: 1 }),
-      uploadRaw: async () => {},
-      completeUpload: async () => ({ durationMs: null }),
-      submitTask: async (_ids, duration, _token, _key, questions) => {
-        submissions.push({ duration, questions: JSON.stringify(questions) })
-        return 88
+    qcApi: {
+      submitAnalyze: async (payload) => {
+        submissions.push(payload)
+        return { id: 88, status: 'PENDING' }
       },
     },
   })
   h.state.pendingFiles.value = [{ name: 'call.mp3', path: 'blob:call', size: 100, durationMs: 600_000 }]
   h.state.surveyQuestions.value = [
-    { id: 1, title: '第一题', options: [{ key: 'A', label: '是', answerId: 1 }] },
-    { id: 5, title: '第五题', options: [{ key: 'C', label: '不确定', answerId: 11 }] },
+    { id: 'P1', title: '第一题', options: [{ key: 'A', label: '是' }] },
+    { id: 'P5', title: '第五题', options: [{ key: 'C', label: '不确定' }] },
   ]
-  h.state.surveyAnswers.value = { 1: 'A', 5: 'C' }
+  h.state.surveyAnswers.value = { P1: 'A', P5: 'C' }
   await h.state.confirmUpload()
-  assert.deepEqual(submissions, [{
-    duration: 600,
-    questions: '[{"question_id":1,"question_answer_id":1},{"question_id":5,"question_answer_id":11}]',
-  }])
+  const payload = JSON.parse(JSON.stringify(submissions[0]))
+  assert.deepEqual(payload, {
+    audioUploadId: 7,
+    imageUploadIds: [],
+    popupAnswers: { P1: 'A', P5: 'C' },
+  })
+  // 有录音时不需要说明 OCR 说话人
+  assert.equal('speaker' in payload, false)
   assert.deepEqual({ ...h.state.surveyAnswers.value }, {})
 })
 
-test('配置改变后正式签发前再次拦截超长录音，不发签名也不上传 OSS', async () => {
-  let signs = 0
-  let puts = 0
-  let quotaChecks = 0
-  const h = pageHarness('upload', {
-    chooseApi: { chooseAudioFile: async () => ({ name: 'call.mp3', path: 'blob:call', size: 100 }) },
-    readAudioDurationMs: async () => 90_000,
-    uploadApi: {
-      fetchQuota: async () => ({ remaining: 1, maxRecordingSeconds: ++quotaChecks === 1 ? 120 : 60 }),
-      signUpload: async () => {
-        signs++
-        return { uploadId: 1 }
-      },
-      uploadRaw: async () => { puts++ },
-    },
-  })
-  await h.state.chooseFile()
-  assert.equal(h.state.pendingFiles.value[0].durationMs, 90_000)
-  await h.state.confirmUpload()
-  assert.equal(signs, 0)
-  assert.equal(puts, 0)
-  assert.match(h.toasts.at(-1).title, /超过 60 秒/)
-})
-
-test('时长无法读取或上限接口不可用时拒绝上传，不伪装为合格录音', async () => {
-  let signs = 0
+test('时长无法读取时拒绝上传，不伪装为合格录音', async () => {
+  let uploadCalls = 0
   const h = pageHarness('upload', {
     readAudioDurationMs: async () => { throw new Error('无法读取录音时长，请换文件') },
     uploadApi: {
-      fetchQuota: async () => ({ remaining: 1, maxRecordingSeconds: 600 }),
-      signUpload: async () => {
-        signs++
-        return { uploadId: 1 }
-      },
+      uploadAudio: async () => { uploadCalls++; return { id: 1 } },
     },
   })
   h.state.pendingFiles.value = [{ name: 'bad.amr', path: 'memory/bad', size: 123 }]
   await h.state.confirmUpload()
-  assert.equal(signs, 0)
+  assert.equal(uploadCalls, 0)
   assert.match(h.toasts.at(-1).title, /无法读取录音时长/)
-
-  h.state.pendingFiles.value = [{ name: 'call.mp3', path: 'memory/call', size: 123, durationMs: 30_000 }]
-  h.state.maxSeconds.value = null
-  const offline = pageHarness('upload', {
-    uploadApi: {
-      fetchQuota: async () => { throw new Error('offline') },
-      signUpload: async () => {
-        signs++
-        return { uploadId: 1 }
-      },
-    },
-  })
-  offline.state.pendingFiles.value = h.state.pendingFiles.value
-  await offline.state.confirmUpload()
-  assert.equal(signs, 0)
-  assert.match(offline.toasts.at(-1).title, /无法获取录音时长上限/)
 })
 
 test('上传页不再内联进度：提交完只负责提示与跳转', async () => {
@@ -352,19 +365,10 @@ test('上传页不再内联进度：提交完只负责提示与跳转', async ()
 })
 
 test('上传成功后先提示再进新记录详情页', async () => {
-  const h = pageHarness('upload', {
-    uploadApi: {
-      fetchQuota: async () => ({ remaining: 1, maxRecordingSeconds: 600 }),
-      signUpload: async () => ({ uploadId: 1 }),
-      uploadRaw: async () => {},
-      completeUpload: async () => ({ durationMs: 1000 }),
-      submitTask: async () => 88,
-    },
-  })
+  const h = pageHarness('upload')
   h.state.pendingFiles.value = [{ name: 'audio.m4a', path: 'memory/audio', size: 123 }]
   await h.state.confirmUpload()
   assert.equal(h.state.pendingFiles.value.length, 0)
-  assert.equal(h.state.attempt.value, null)
   assert.equal(h.navigations.length, 0)
   assert.deepEqual(
     { title: h.toasts[0].title, icon: h.toasts[0].icon },
@@ -376,15 +380,7 @@ test('上传成功后先提示再进新记录详情页', async () => {
 })
 
 test('提示期间被切走就不弹跳：待跳转的定时器随页面隐藏撤回', async () => {
-  const h = pageHarness('upload', {
-    uploadApi: {
-      fetchQuota: async () => ({ remaining: 1, maxRecordingSeconds: 600 }),
-      signUpload: async () => ({ uploadId: 1 }),
-      uploadRaw: async () => {},
-      completeUpload: async () => ({ durationMs: 1000 }),
-      submitTask: async () => 88,
-    },
-  })
+  const h = pageHarness('upload')
   h.state.pendingFiles.value = [{ name: 'audio.m4a', path: 'memory/audio', size: 123 }]
   await h.state.confirmUpload()
   h.hooks.onHide()

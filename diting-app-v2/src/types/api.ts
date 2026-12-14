@@ -1,11 +1,37 @@
 import type { TaskStatus } from '@/utils/taskStatus'
 
+/** 新后端 UserResponse（/api/client/user/me、登录响应里的 user） */
+export interface UserResponse {
+  id: number
+  username: string
+  nickname: string
+  phone: string
+  email: string
+  role: 'USER' | 'ADMIN'
+  status: 'ACTIVE' | 'DISABLED'
+  pointsBalance: number
+  inviteCode: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** 登录响应 data：token + 用户 */
+export interface LoginData {
+  token: string
+  tokenType: string
+  expiresIn: number
+  user: UserResponse
+}
+
 export interface UserInfo {
   id: number
   username: string
   nickname: string
   hasPassword: boolean
   hasWechat: boolean
+  /** 新后端字段：积分余额与邀请码（/api/client/user/me） */
+  pointsBalance?: number
+  inviteCode?: string
 }
 
 export interface LoginResult {
@@ -47,7 +73,7 @@ export interface HitRule {
   provisions: LegalProvision[]
 }
 
-/** 问题清单里的匹配项：直接来自 match_result / picture_match_results */
+/** 问题清单里的匹配项：来自质检结果的违规/证据 */
 export interface MatchItem {
   id: number
   source: 'AUDIO' | 'IMAGE'
@@ -55,6 +81,8 @@ export interface MatchItem {
   content: string
   hitTexts: string[]
   rules: HitRule[]
+  /** 顶部标签覆盖：弹框类结论不标「说话人 N」，用它说明来源 */
+  label?: string
 }
 
 /** 高亮区间：原文 UTF-16、左闭右开，直接可 slice */
@@ -84,7 +112,7 @@ export interface Sentence {
   endMs: number
   text: string
   speechSpeed: number | null
-  /** 命中高亮（来自报告版本，不是缓存的 highlight 字符串） */
+  /** 命中高亮（来自质检结果证据，不是缓存的 highlight 字符串） */
   highlights: SentenceRange[]
   ruleVersionIds: number[]
   /** 说明：为什么这几句要留意（没有命中时为空数组） */
@@ -144,13 +172,25 @@ export interface ReportDetail {
   violations: Violation[]
   /** 问题 tab 直接展示的匹配项 */
   matches: MatchItem[]
+  /** 等待确认说话人：detail 下发说话人样例，用户确认后才能开始质检 */
+  needsSpeakerMapping?: boolean
+  /** 说话人样例：speakerId / sampleText / segmentCount */
+  speakers?: SpeakerSample[]
+}
+
+/** 等待确认说话人时下发的说话人样例（AnalyzeResponse.speakers） */
+export interface SpeakerSample {
+  speakerId: string
+  sampleText: string
+  summary: string
+  segmentCount: number
 }
 
 export interface UploadSign {
   uploadId: number
   objectKey: string
   uploadUrl: string
-  /** 固定 PUT：原始字节上传，不是 multipart 表单 */
+  /** multipart 固定为 POST */
   method: string
   headers: Record<string, string>
   expiresAt: string
@@ -186,7 +226,7 @@ export interface DeletionStatus {
   finishedAt: string | null
 }
 
-/** 任务资产（S16）：音频与图片；url 为短期地址，已过期或已清理时为空 */
+/** 任务资产（/api/client/qc/analyze/{id}/media）：音频与图片，url 为 OSS 临时签名地址 */
 export interface AssetItem {
   assetId: number
   kind: 'AUDIO' | 'IMAGE'
@@ -200,13 +240,169 @@ export interface AssetItem {
   urlExpiresAt: string | null
 }
 
-/** 额度概览：剩余 = 上限 - 预占 - 已消费 */
-export interface QuotaSnapshot {
-  businessDate: string
-  limit: number
-  reserved: number
-  consumed: number
-  remaining: number
-  maxRecordingSeconds: number
-  riskThreshold: number
+/** 积分概览（GET /api/client/points） */
+export interface PointsSummary {
+  balance: number
+  checkedInToday: boolean
+  checkinReward: number
+  qcCostPerMinute: number
+  qcMinCharge: number
+  ocrCostPerImage: number
+  pdfDownloadCost: number
+  expiringSoonPoints: number
+  nextExpiryAt: string | null
+}
+
+/** 积分明细（GET /api/client/points/transactions） */
+export interface PointTransaction {
+  id: number
+  type: string
+  points: number
+  relatedJobId: number | null
+  remark: string
+  createdAt: string
+  expiresAt: string | null
+}
+
+/** 邀请概览（GET /api/client/invite） */
+export interface InviteSummary {
+  inviteCode: string
+  invitePath: string
+  inviteCount: number
+  todayRewardCount: number
+  rewardPerInvite: number
+  totalReward: number
+  dailyLimit: number
+  invitees: { userId: number, username: string, nickname: string, registeredAt: string }[]
+}
+
+/** 弹框题目（GET /api/client/qc/analyze/popup-questions） */
+export interface PopupQuestionResponse {
+  id: string
+  seq: number
+  question: string
+  options: { key: string, label: string, value: string }[]
+  relatedCodes: string[]
+}
+
+/** 弹框结论（AnalyzeResponse.popupResult.decisions） */
+export interface PopupDecision {
+  code: string
+  ruleName: string
+  status: 'violation' | 'no_violation' | 'conflict' | 'suspect_miss'
+  statusCn: string
+  confidence: number
+  basis: string
+  evidence: string[]
+  sources: string[]
+  escalate: boolean
+  escalateNote: string | null
+  popupId: string
+  popupQuestion: string
+  popupAnswer: string
+  factKind: string | null
+}
+
+/** 报告短链（POST /api/client/qc/analyze/{id}/report-token） */
+export interface ReportDownloadResponse {
+  fileName: string
+  viewUrl: string
+  downloadUrl: string
+}
+
+/** 上传响应（/api/client/upload/audio 与 /upload/images） */
+export interface UploadResponse {
+  id: number
+  kind: 'AUDIO' | 'IMAGE'
+  originalName: string
+  objectKey: string
+  url: string
+  size: number
+  contentType: string
+  durationSeconds: number | null
+  createdAt: string
+  expiresAt: string
+}
+
+/** 我的质检记录列表项（GET /api/client/qc/analyze） */
+export interface QcAnalysisSummaryResponse {
+  id: number
+  status: 'PENDING' | 'TRANSCRIBING' | 'WAITING_SPEAKER' | 'COMPLETED' | 'FAILED'
+  stage: string
+  speakerCount: number
+  violationCount: number
+  errorMessage: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** 任务媒体（GET /api/client/qc/analyze/{id}/media） */
+export interface QcMediaResponse {
+  id: number
+  kind: 'AUDIO' | 'IMAGE'
+  originalName: string
+  url: string
+  contentType: string
+  size: number
+}
+
+/** 质检结果里的单条违规（QcViolation） */
+export interface QcViolation {
+  code: string
+  name: string
+  count: number
+  layer: string
+  evidence: string
+  score: number
+  primary: boolean
+  segments: number[] | null
+  evidenceList: string[]
+  status: 'violation' | 'no_violation' | 'conflict' | 'suspect_miss' | null
+  source: string | null
+  confidence: number | null
+  popupId: string | null
+  popupAnswer: string | null
+  popupBasis: string | null
+  escalate: boolean | null
+  escalateNote: string | null
+}
+
+/** 质检结果（任务详情 qcResult 与整通质检返回） */
+export interface QcSessionResult {
+  violations: QcViolation[]
+  allHits: QcHit[]
+  counts: Record<string, number>
+  segments: number
+}
+
+/** 单句命中（/api/client/qc/check） */
+export interface QcHit {
+  code: string
+  name: string
+  layer: string
+  evidence: string
+  score: number
+  primary: boolean
+  primaryOf: string | null
+  segmentIndex: number
+}
+
+/** 任务详情（GET /api/client/qc/analyze/{id}） */
+export interface AnalyzeResponse {
+  id: number
+  status: 'PENDING' | 'TRANSCRIBING' | 'WAITING_SPEAKER' | 'COMPLETED' | 'FAILED'
+  stage: string
+  speaker: 'agent' | 'customer'
+  transcript: string
+  ocrText: string
+  speakers: SpeakerSample[]
+  transcriptSegments: { speakerId: string, text: string }[]
+  needsSpeakerMapping: boolean
+  speakerMapping: Record<string, 'agent' | 'customer'> | null
+  qcResult: QcSessionResult | null
+  popupAnswers: Record<string, string> | null
+  popupResult: { answers: Record<string, string>, decisions: PopupDecision[], violationCount: number, escalateCount: number } | null
+  errorMessage: string | null
+  createdAt: string
+  updatedAt: string
 }

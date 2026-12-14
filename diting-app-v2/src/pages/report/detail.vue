@@ -7,9 +7,9 @@
  * 每一处问题都必须带依据，否则这份记录拿不出手。
  *
  * 三种状态必须分清：
- * - 处理中：只给进度，不给任何结论（上传后直接跳进来就是这一态，历史 WAITING_ROLE 也走这里）；
- * - 还没有已发布版本：只给转写原文，不冒充「听完了、没问题」；
- * - 有已发布版本：按上面的定稿结构展示，导出走异步作业（创建 → 轮询 → 下载）。
+ * - 处理中：只给进度，不给任何结论（上传后直接跳进来就是这一态）；
+ * - 等待确认说话人：转写已出，需要用户确认每个说话人的角色后才能开始质检；
+ * - 已完成：按定稿结构展示，导出走 report-token 短链（首次下载扣积分）。
  *
  * 轮询纪律：只由 polling 控制器持有定时器（重复进入不叠加），
  * 离开页面（onHide/onUnload）立刻停，终态自动停；隐藏后的登录异步续体不得启动定时器。
@@ -21,11 +21,19 @@ import MatchCard from '@/components/MatchCard.vue'
 import ReportOverview from '@/components/ReportOverview.vue'
 import ReportExportActions from '@/components/ReportExportActions.vue'
 import ProcessingCard from '@/components/ProcessingCard.vue'
-import { createExport, fetchAssets, fetchExportDownload, fetchExportPdfBytes, fetchOriginalBytes, fetchReport, fetchTaskStatus, validateDownloadedPdf, waitExport } from '@/api/record'
+import {
+  absoluteReportUrl,
+  fetchAssets,
+  fetchExportPdfBytes,
+  fetchOriginalBytes,
+  fetchReport,
+  fetchTaskStatus,
+  validateDownloadedPdf,
+} from '@/api/record'
+import { confirmSpeakerMapping, createReportToken } from '@/api/qc'
 import { createZip } from '@/utils/zip'
 import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/format'
-import { exportArtifactName } from '@/utils/exportArtifact'
 import { displayViolationNote } from '@/utils/reportNotes'
 import { messageOf } from '@/utils/errors'
 import { ApiError, isTokenExpiredCode } from '@/api/request'
@@ -34,7 +42,7 @@ import { requireH5Login } from '@/utils/h5Auth'
 import { createPolling } from '@/utils/polling'
 import { isFailed, needsPolling } from '@/utils/taskStatus'
 import { useShareContent } from '@/utils/share'
-import type { AssetItem, ReportDetail, TaskStatus } from '@/types/api'
+import type { AssetItem, ReportDetail, SpeakerSample, TaskStatus } from '@/types/api'
 import checkSage from '@/static/icons/check-sage.png'
 
 const userStore = useUserStore()
@@ -50,9 +58,7 @@ let loadGeneration = 0
 const exporting = ref(false)
 /** 问题 / 对话两个 Tab：默认先回答「这通电话有没有要留意的」 */
 const activeTab = ref<'issues' | 'dialogue'>('issues')
-/** 网络超时保留作业号，下次操作先查询原作业；不缓存签名地址。 */
-const pendingExports = new Map<string, number>()
-/** 记录下的图片（S16）：与报告分开拉取，避免报告接口承担对象存储的签名工作 */
+/** 记录下的图片：与报告分开拉取（media 接口），避免报告接口承担对象存储的签名工作 */
 const assets = ref<AssetItem[]>([])
 /** 任务状态：处理中由本页轮询，进度与记录不再分两个页面 */
 const taskStatus = ref<TaskStatus | null>(null)
@@ -76,6 +82,101 @@ const audioTotal = computed(() => audioDuration.value > 0
 let audioSeeking = false
 let audioContext: ReturnType<typeof uni.createInnerAudioContext> | null = null
 let audioContextUrl = ''
+
+/**
+ * 处理中：查任务状态（不拉整份报告，也不签对象存储地址）。
+ * 等待确认说话人停轮询；确认后用户动作会重启轮询。
+ * 终态再补一次正式报告：处理中拿到的那份可能只有转写。
+ */
+const polling = createPolling({
+  // 5s 一次：进度不需要更密，而并发用户多时每个在飞任务都在消耗服务端一圈查询
+  intervalMs: 5000,
+  run: async () => {
+    const token = userStore.token
+    const id = currentReportId.value
+    if (!id || !token || !visible) {
+      return false
+    }
+    const res = await fetchTaskStatus(id, token)
+    if (!visible || userStore.token !== token || currentReportId.value !== id) {
+      return false
+    }
+    const previous = taskStatus.value
+    taskStatus.value = res.status
+    if (typeof res.durationSec === 'number' && res.durationSec > 0) {
+      taskDurationSec.value = res.durationSec
+    }
+    statusHint.value = ''
+    syncTitle()
+    if (previous !== null && previous !== res.status && !needsPolling(res.status)) {
+      if (res.status === 'DELETED') {
+        // 记录已被删除（别处删的）：页面留不住内容，回到「不存在」态
+        report.value = null
+        assets.value = []
+      }
+      else {
+        void loadReport(id, true)
+      }
+    }
+    // 终态和等待确认说话人停止轮询；确认动作会显式重启
+    return needsPolling(res.status)
+  },
+  onError: (error) => {
+    // 登录失效由请求层统一处理，不在这里重复提示
+    if (error instanceof ApiError && isTokenExpiredCode(error.code)) {
+      return
+    }
+    // 网络抖动不打扰用户，也不无限重试：只在失败时给一句提示
+    statusHint.value = '网络不稳定，正在重试…'
+  },
+})
+
+/* ---------- 等待确认说话人 ---------- */
+/** speakerId -> agent / customer 的本地选择，确认前可反复改 */
+const speakerPicks = ref<Record<string, 'agent' | 'customer'>>({})
+const confirmingSpeakers = ref(false)
+
+function initSpeakerPicks(speakers: SpeakerSample[]) {
+  const picks: Record<string, 'agent' | 'customer'> = {}
+  speakers.forEach((speaker, index) => {
+    // 默认把第一个说话人当客服、其余当客户，用户可改
+    picks[speaker.speakerId] = index === 0 ? 'agent' : 'customer'
+  })
+  speakerPicks.value = picks
+}
+
+function pickSpeakerRole(speakerId: string, role: 'agent' | 'customer') {
+  speakerPicks.value = { ...speakerPicks.value, [speakerId]: role }
+}
+
+const speakerPickComplete = computed(() => (report.value?.speakers ?? [])
+  .every(speaker => speakerPicks.value[speaker.speakerId] !== undefined))
+
+async function confirmSpeakers() {
+  const current = report.value
+  const token = userStore.token
+  const id = currentReportId.value
+  if (!current || !token || confirmingSpeakers.value || !current.needsSpeakerMapping) {
+    return
+  }
+  if (!speakerPickComplete.value) {
+    uni.showToast({ title: '请为每个说话人选择角色', icon: 'none' })
+    return
+  }
+  confirmingSpeakers.value = true
+  try {
+    await confirmSpeakerMapping(id, speakerPicks.value, token)
+    uni.showToast({ title: '已确认，开始质检', icon: 'success' })
+    // 确认后任务继续，重启轮询并立即拉一次最新状态
+    polling.start()
+  }
+  catch (error) {
+    uni.showToast({ title: messageOf(error), icon: 'none' })
+  }
+  finally {
+    confirmingSpeakers.value = false
+  }
+}
 
 function audioClock(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds || 0))
@@ -172,19 +273,24 @@ function sourceLabelOf(sourceAssetId: number | null): string | undefined {
 }
 
 const sentenceCount = computed(() => report.value?.sentenceCount ?? report.value?.sentences.length ?? 0)
-/** 有说明的句子即「要留意的话」 */
-/** 问题 tab 直接展示接口的匹配项（match_result / picture_match_results） */
+/** 问题 tab 直接展示质检结果里的违规与弹框结论 */
 const matches = computed(() => report.value?.matches ?? [])
 /** 正式报告必须成功发布；失败版本即使有 ID 也不能展示成功结论或导出。 */
 const presentation = computed(() => reportPresentation(report.value))
 const waitingReport = computed(() => !presentation.value.published)
+/** 等待确认说话人：转写已出，先让用户把角色定了 */
+const waitingSpeakers = computed(() => Boolean(
+  report.value?.needsSpeakerMapping
+  && (report.value.speakers?.length ?? 0) > 0,
+))
 /**
- * 处理中：有已发布报告就不再冒充「还在听」，直接给正式内容
- * （pipeline 可能在状态落终态前就已发布，用户不该为状态机多等一会儿）。
+ * 处理中：有已发布报告就不再冒充「还在听」，直接给正式内容。
+ * 等待确认说话人不属于「还在听」：它有自己的确认卡。
  */
 const running = computed(() => taskStatus.value !== null
   && needsPolling(taskStatus.value)
-  && !presentation.value.published)
+  && !presentation.value.published
+  && !waitingSpeakers.value)
 const cardStatus = computed<TaskStatus>(() => taskStatus.value ?? 'QUEUED')
 const cardDurationSec = computed(() => taskDurationSec.value || report.value?.durationSec || 0)
 /** 状态接口失败时退回报告里的任务状态：失败入口不因一次请求失败消失 */
@@ -201,7 +307,7 @@ const versionLabel = computed(() => presentation.value.versionLabel)
 const callLevelViolations = computed(() => (report.value?.violations ?? []).filter(item => item.sentenceId === null))
 /** 对话页：整份原文，命中句同样带高亮，不用在两个 Tab 之间拼上下文 */
 const fullSentences = computed(() => report.value?.sentences ?? [])
-/** 问题页卡片数：通话级缺失项 + 命中句，与概览的「要留意」同一份句子口径 */
+/** 问题页卡片数：与概览的「要留意」同一份口径 */
 const issueCount = computed(() => callLevelViolations.value.length + matches.value.length)
 /** 原件可下载时才允许连同打包：录音或任意图片有可用地址即可。 */
 const originalsAvailable = computed(() => assets.value.some(item => Boolean(item.url)))
@@ -252,6 +358,14 @@ async function loadReport(id: number, keepVisible = false) {
     if (generation === loadGeneration && token === userStore.token) {
       report.value = result
       loadError.value = ''
+      if (result.needsSpeakerMapping && (result.speakers?.length ?? 0) > 0) {
+        initSpeakerPicks(result.speakers ?? [])
+      }
+      // 等待确认说话人也要把当前状态摆出来，让标题与按钮立刻就位
+      if (result.taskStatus === 'WAITING_SPEAKER') {
+        taskStatus.value = 'WAITING_SPEAKER'
+        syncTitle()
+      }
     }
   }
   catch (error) {
@@ -282,53 +396,6 @@ function syncTitle() {
   }
 }
 
-/**
- * 处理中：查任务状态（不拉整份报告，也不签对象存储地址）。
- * 终态再补一次正式报告：处理中拿到的那份可能只有转写。
- */
-const polling = createPolling({
-  // 5s 一次：进度不需要更密，而并发用户多时每个在飞任务都在消耗服务端一圈查询
-  intervalMs: 5000,
-  run: async () => {
-    const token = userStore.token
-    const id = currentReportId.value
-    if (!id || !token || !visible) {
-      return false
-    }
-    const res = await fetchTaskStatus(id, token)
-    if (!visible || userStore.token !== token || currentReportId.value !== id) {
-      return false
-    }
-    const previous = taskStatus.value
-    taskStatus.value = res.status
-    if (typeof res.durationSec === 'number' && res.durationSec > 0) {
-      taskDurationSec.value = res.durationSec
-    }
-    statusHint.value = ''
-    syncTitle()
-    if (previous !== null && previous !== res.status && !needsPolling(res.status)) {
-      if (res.status === 'DELETED') {
-        // 记录已被删除（别处删的）：页面留不住内容，回到「不存在」态
-        report.value = null
-        assets.value = []
-      }
-      else {
-        void loadReport(id, true)
-      }
-    }
-    // 终态和删除中停止轮询；历史 WAITING_ROLE 仍由后台自动生成报告
-    return needsPolling(res.status)
-  },
-  onError: (error) => {
-    // 登录失效由请求层统一处理，不在这里重复提示
-    if (error instanceof ApiError && isTokenExpiredCode(error.code)) {
-      return
-    }
-    // 网络抖动不打扰用户，也不无限重试：只在失败时给一句提示
-    statusHint.value = '网络不稳定，正在重试…'
-  },
-})
-
 /** 「先去别处」：停掉轮询再返回，不留后台定时器 */
 function leaveNow() {
   polling.stop()
@@ -344,88 +411,48 @@ function retryUpload() {
 }
 
 /**
- * 导出：POST 创建作业 → 轮询到完成 → 按文件类型分流。
- * PDF 用系统组件打开；ZIP（含原始录音）走保存/转发——openDocument 打不开压缩包。
+ * 导出 PDF：POST report-token?purpose=download 领短链（首次扣积分），
+ * 再按平台分流下载——H5 拉字节另存，小程序 downloadFile + openDocument。
  */
-async function save(withAudio: boolean) {
+async function save(_withAudio: boolean) {
   const current = report.value
   const token = userStore.token
-  const versionId = current?.reportVersionId
   if (!current || !token || exporting.value) {
     return
   }
-  if (!versionId || !presentation.value.published) {
-    uni.showToast({ title: '报告成功发布后才能保存', icon: 'none' })
-    return
-  }
-  if (withAudio) {
-    await saveBundle(current, token, versionId)
+  if (!presentation.value.published) {
+    uni.showToast({ title: '报告完成后才能保存', icon: 'none' })
     return
   }
   exporting.value = true
-  // 进度只用 loading 表达，页面不再多占一行文字。
-  // 生成阶段不 mask：可能几十秒，页面要能滚动、能点「先去别处」；下载阶段才 mask 防误点。
+  // 进度只用 loading 表达：生成阶段不 mask，下载阶段才 mask 防误点。
   uni.showLoading({ title: '正在生成…' })
   try {
-    const key = `${current.id}/${versionId}/${withAudio}`
-    let exportId = pendingExports.get(key)
-    if (exportId === undefined) {
-      const job = await createExport(current.id, versionId, token, withAudio)
-      exportId = job.exportId
-      pendingExports.set(key, exportId)
-    }
-    const done = await waitExport(exportId, token)
-    if (!done || done.status !== 'COMPLETED') {
-      if (done?.status === 'FAILED') {
-        pendingExports.delete(key)
-      }
-      uni.hideLoading()
-      uni.showToast({
-        title: done?.status === 'FAILED' ? '导出失败，请稍后再试' : '导出还在准备，请稍后再来',
-        icon: 'none',
-      })
-      return
-    }
-    // 状态查询不再返回下载地址：完成后显式调一次 /download 签发（只记一条签发审计）
-    let downloadUrl = ''
-    try {
-      const download = await fetchExportDownload(exportId, token, current.id)
-      downloadUrl = download.downloadUrl
-    }
-    catch {
-      downloadUrl = ''
-    }
-    if (!downloadUrl) {
-      uni.hideLoading()
-      uni.showToast({
-        title: '导出已完成，获取下载地址失败，请重试',
-        icon: 'none',
-      })
-      return
-    }
+    const reportToken = await createReportToken(current.id, 'download', token)
+    const downloadUrl = absoluteReportUrl(reportToken.downloadUrl)
+    const fileName = reportToken.fileName || `${current.reportNo}.pdf`
     // #ifdef H5
-    // 浏览器端自己拉字节流另存（见 saveInBrowser 注释：不走 uni.downloadFile）
-    const fileName = exportArtifactName(current.reportNo, versionId, done.fileType)
-    uni.showLoading({ title: '正在下载…', mask: true })
-    try {
-      await saveInBrowser(downloadUrl, fileName)
-      uni.hideLoading()
-      uni.showToast({ title: '已保存，可在浏览器下载列表里查看', icon: 'none' })
-    }
-    catch {
-      // 兜底：fetch 被 CORS/网络挡下时，仍把地址交给浏览器（服务端已带 attachment 文件名）
-      uni.hideLoading()
-      saveViaUrl(downloadUrl, fileName)
-      uni.showToast({ title: '已改为直接下载，请留意浏览器提示', icon: 'none' })
-    }
-    if (downloadUrl.startsWith('blob:')) {
-      setTimeout(() => URL.revokeObjectURL(downloadUrl), 4000)
+    if (typeof document !== 'undefined' && typeof fetch === 'function') {
+      // 浏览器端自己拉字节流另存（见 saveInBrowser 注释：不走 uni.downloadFile）
+      uni.showLoading({ title: '正在下载…', mask: true })
+      try {
+        await saveInBrowser(downloadUrl, fileName)
+        uni.hideLoading()
+        uni.showToast({ title: '已保存，可在浏览器下载列表里查看', icon: 'none' })
+      }
+      catch {
+        // 兜底：fetch 被 CORS/网络挡下时，仍把地址交给浏览器（服务端已带 attachment 文件名）
+        uni.hideLoading()
+        saveViaUrl(downloadUrl, fileName)
+        uni.showToast({ title: '已改为直接下载，请留意浏览器提示', icon: 'none' })
+      }
+      return
     }
     // #endif
     // #ifndef H5
     // 小程序端只有下载任务级进度，没有回调百分比：遮罩 loading 到回调里关
     uni.showLoading({ title: '正在下载…', mask: true })
-    openPdf(downloadUrl)
+    openPdf(downloadUrl, fileName)
     // #endif
   }
   catch (e) {
@@ -460,7 +487,7 @@ function uniqueZipName(name: string, used: Set<string>): string {
  * 连同原件打包：先取记录 PDF，再把录音与原图按原件名打进同一个 ZIP。
  * 原件本身已是压缩格式，ZIP 只做 store；同名原件自动加序号。
  */
-async function saveBundle(current: ReportDetail, token: string, versionId: number) {
+async function saveBundle(current: ReportDetail, token: string) {
   exporting.value = true
   uni.showLoading({ title: '正在打包…' })
   try {
@@ -469,7 +496,7 @@ async function saveBundle(current: ReportDetail, token: string, versionId: numbe
       throw new ApiError(422, '没有可打包的原件')
     }
     const used = new Set<string>()
-    const pdfName = exportArtifactName(current.reportNo, versionId, 'pdf')
+    const pdfName = current.reportNo ? `${current.reportNo}.pdf` : 'report.pdf'
     used.add(pdfName)
     const entries = [{ name: pdfName, data: await fetchExportPdfBytes(current.id, token) }]
     for (const item of originals) {
@@ -479,15 +506,17 @@ async function saveBundle(current: ReportDetail, token: string, versionId: numbe
       })
     }
     const zip = createZip(entries)
-    const fileName = exportArtifactName(current.reportNo, versionId, 'zip')
     uni.showLoading({ title: '正在保存…', mask: true })
     // #ifdef H5
-    saveBlobInBrowser(zip, fileName)
-    uni.hideLoading()
-    uni.showToast({ title: '已保存，可在浏览器下载列表里查看', icon: 'none' })
+    if (typeof document !== 'undefined' && typeof fetch === 'function') {
+      saveBlobInBrowser(zip, pdfName.replace(/\.pdf$/, '.zip'))
+      uni.hideLoading()
+      uni.showToast({ title: '已保存，可在浏览器下载列表里查看', icon: 'none' })
+      return
+    }
     // #endif
     // #ifndef H5
-    await saveZipBytes(zip, fileName)
+    await saveZipBytes(zip, pdfName.replace(/\.pdf$/, '.zip'))
     // #endif
   }
   catch (error) {
@@ -499,14 +528,31 @@ async function saveBundle(current: ReportDetail, token: string, versionId: numbe
   }
 }
 
+/** 导出入口：PDF 走短链下载；withAudio 时先取 PDF 再连同原件打包成 ZIP */
+async function exportReport(withAudio: boolean) {
+  const current = report.value
+  const token = userStore.token
+  if (!current || !token || exporting.value) {
+    return
+  }
+  if (!presentation.value.published) {
+    uni.showToast({ title: '报告完成后才能保存', icon: 'none' })
+    return
+  }
+  if (withAudio) {
+    await saveBundle(current, token)
+    return
+  }
+  await save(false)
+}
+
 // #ifdef H5
 /**
  * H5 下载（主路径）：自己拉字节流 → Blob 另存。
  *
  * 为什么不把地址直接交给浏览器、也不走 `uni.downloadFile`：
  * - `uni.downloadFile` 在 H5 里会 `xhr.getResponseHeader('content-disposition')` 取文件名，
- *   而 OSS 没通过 CORS 暴露这个响应头 —— 浏览器直接报
- *   `Refused to get unsafe header "content-disposition"`，文件名也一起丢掉（退化成 OSS 对象名）；
+ *   跨域拿不到时文件名退化成对象名；
  * - 直接跳转会拿不到“下载中”这个状态：浏览器自己的下载栏是唯一反馈。
  * 自己拉流后既能看到进度，文件名也由前端确定（Blob 同源，`download` 属性生效）。
  */
@@ -523,8 +569,8 @@ async function saveInBrowser(url: string, fileName: string) {
 
 /**
  * H5 兜底：把地址交给浏览器自己另存。
- * 服务端在预签名 URL 里带了 `response-content-disposition=attachment; filename=...`，
- * 所以即使跨域下 `download` 属性被忽略，文件名依然是报告编号-v版本.扩展名。
+ * 服务端在下载地址里带了 attachment 文件名，所以即使跨域下 `download` 属性被忽略，
+ * 文件名依然是【递听】DT-xxxx.pdf。
  */
 function saveViaUrl(url: string, fileName: string) {
   const anchor = document.createElement('a')
@@ -546,7 +592,7 @@ function saveBlobInBrowser(data: Uint8Array, fileName: string) {
 // #endif
 
 // #ifndef H5
-function openPdf(url: string) {
+function openPdf(url: string, fileName: string) {
   const token = userStore.token
   uni.downloadFile({
     url,
@@ -569,7 +615,7 @@ function openPdf(url: string) {
     },
     fail: () => {
       uni.hideLoading()
-      uni.showToast({ title: '下载失败，请重试', icon: 'none' })
+      uni.showToast({ title: `下载失败（${fileName}），请重试`, icon: 'none' })
     },
   })
 }
@@ -709,7 +755,7 @@ onLoad(async (query) => {
   }
   currentReportId.value = id
   if (!(await userStore.ensureLogin())) {
-    loadError.value = '请在小程序里打开后再看'
+    loadError.value = '请在小程序里登录后再看'
     loading.value = false
     return
   }
@@ -780,6 +826,47 @@ onUnload(() => {
         </view>
       </view>
 
+      <!-- 等待确认说话人：转写已出，先定角色再质检 -->
+      <view v-if="waitingSpeakers" class="speaker-card">
+        <text class="speaker-card-t">听听每段是谁说的</text>
+        <text class="speaker-card-d">下面是两边的原话样例。选对了，质检结论才立得住。</text>
+        <view
+          v-for="speaker in report.speakers"
+          :key="speaker.speakerId"
+          class="speaker-row"
+        >
+          <text class="speaker-name">说话人 {{ speaker.speakerId }}（{{ speaker.segmentCount }} 句）</text>
+          <text class="speaker-sample">{{ speaker.sampleText }}</text>
+          <view class="speaker-roles">
+            <view
+              class="speaker-role"
+              :class="{ 'speaker-role-on': speakerPicks[speaker.speakerId] === 'agent' }"
+              role="button"
+              tabindex="0"
+              @click="pickSpeakerRole(speaker.speakerId, 'agent')"
+            >
+              <text>客服</text>
+            </view>
+            <view
+              class="speaker-role"
+              :class="{ 'speaker-role-on': speakerPicks[speaker.speakerId] === 'customer' }"
+              role="button"
+              tabindex="0"
+              @click="pickSpeakerRole(speaker.speakerId, 'customer')"
+            >
+              <text>客户</text>
+            </view>
+          </view>
+        </view>
+        <button
+          class="btn btn-main btn-block"
+          :disabled="confirmingSpeakers"
+          @click="confirmSpeakers"
+        >
+          {{ confirmingSpeakers ? '提交中…' : '确认角色，开始质检' }}
+        </button>
+      </view>
+
       <ReportOverview
         v-if="!waitingReport"
         :report="report"
@@ -833,8 +920,8 @@ onUnload(() => {
       <text v-if="audioAsset && !audioUrl" class="hint audio-hint">原录音地址暂不可用，无法试听。</text>
       <text v-if="audioError" class="hint audio-hint">{{ audioError }}</text>
 
-      <!-- 尚未发布时只展示转写；说话人编号直接来自听悟 SpeakerId。 -->
-      <template v-if="waitingReport">
+      <!-- 尚未完成时只展示转写；说话人编号来自后端 speakerId。 -->
+      <template v-if="waitingReport && !waitingSpeakers">
         <view class="roles">
           <text class="list-t">完整转写（{{ sentenceCount }} 句）</text>
         </view>
@@ -864,7 +951,7 @@ onUnload(() => {
         </view>
       </view>
 
-      <!-- 已发布：问题（命中与缺失）/ 对话（完整原文）两个 Tab -->
+      <!-- 已完成：问题 / 对话两个 Tab -->
       <template v-if="!waitingReport">
         <view class="tabs">
           <view
@@ -937,7 +1024,7 @@ onUnload(() => {
         </template>
       </template>
 
-      <view v-if="waitingReport" class="find">
+      <view v-if="waitingReport && !waitingSpeakers" class="find">
         <text class="f-ts">尚无成功发布的记录</text>
         <text class="f-note f-note-flush">上面仅供核对识别文本，不是正式判读结论。</text>
       </view>
@@ -952,7 +1039,7 @@ onUnload(() => {
         :exporting="exporting"
         :waiting-report="waitingReport"
         :originals-available="originalsAvailable"
-        @save="save"
+        @save="exportReport"
       />
 
       <text class="note">
@@ -985,6 +1072,78 @@ onUnload(() => {
 
 .roles {
   padding: 0 20px 16px;
+}
+
+/* ---------- 等待确认说话人 ---------- */
+.speaker-card {
+  margin: 0 20px 16px;
+  padding: 14px 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md, 10px);
+}
+
+.speaker-card-t {
+  display: block;
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.speaker-card-d {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+
+.speaker-row {
+  padding: 12px 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.speaker-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.speaker-sample {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+
+.speaker-roles {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.speaker-role {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fdfbf8;
+}
+
+.speaker-role-on {
+  background: var(--warm-soft);
+  border-color: var(--warm);
+}
+
+.speaker-role-on text {
+  color: #b05526;
+  font-weight: 600;
 }
 
 /* ---------- 问题 / 对话 切换 ---------- */

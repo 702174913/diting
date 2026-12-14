@@ -1,80 +1,90 @@
 /**
- * 认证接口：听悟后端 /user/login（不存在则自动注册，已扩展支持微信 code）与 /user/get。
- * 账号密码与微信 code 均走 form-urlencoded，返回体是 JWT 字符串。
+ * 认证接口（新后端 /api/client/auth/** 与 /api/client/user/**）。
+ * 登录与注册为公共接口（无需 Bearer）；JWT 有效期 7200 秒，过期后重新登录。
  */
 import { ApiError, request } from './request'
-import { getUser } from './tingwu'
-import type { LoginResult, UserInfo } from '@/types/api'
-import { decodeJwtUserId } from '@/utils/jwt'
-import { clearParentUserId, getParentUserId } from '@/utils/referral'
+import type { LoginData, LoginResult, UserInfo, UserResponse } from '@/types/api'
+import { clearInviteCode, getInviteCode } from '@/utils/referral'
 
-function toUserInfo(id: number, username: string, hasPassword: boolean): UserInfo {
-  return { id, username, nickname: username, hasPassword, hasWechat: false }
-}
-
-/** 分享进入的归因只在本次登录成功时提交一次，失败时保留以便重试 */
-function loginData(data: Record<string, unknown>): Record<string, unknown> {
-  const parentUserId = getParentUserId()
-  return parentUserId ? { ...data, parent_user_id: parentUserId } : data
+function toUserInfo(user: UserResponse): UserInfo {
+  return {
+    id: user.id,
+    username: user.username,
+    nickname: user.nickname,
+    hasPassword: true,
+    hasWechat: false,
+    pointsBalance: user.pointsBalance,
+    inviteCode: user.inviteCode,
+  }
 }
 
 export async function loginByPassword(username: string, password: string): Promise<LoginResult> {
-  const token = await request<string>({
-    url: '/user/login',
+  const data = await request<LoginData>({
+    url: '/api/client/auth/login',
     method: 'POST',
-    form: true,
     token: '',
-    data: loginData({ username, password }),
+    data: { username, password },
   })
-  clearParentUserId()
-  const id = decodeJwtUserId(token) ?? 0
-  return { token, userInfo: toUserInfo(id, username, true), isNewUser: false }
+  return { token: data.token, userInfo: toUserInfo(data.user), isNewUser: false }
 }
 
-/** 后端 /user/login 会在用户名不存在时自动注册，注册与登录是同一入口 */
-export function registerAccount(
+/** 注册成功返回 UserResponse（HTTP 201）；带邀请码时绑定邀请关系 */
+export async function registerAccount(
   username: string,
   password: string,
   _agreed: boolean,
-  _seenVersions: Record<string, number>,
+  _seenVersions: Record<string, unknown>,
+  nickname = '',
 ): Promise<LoginResult> {
-  return loginByPassword(username, password)
-}
-
-/**
- * 微信 code 登录：与账号密码共用 `/user/login`，后端按 code 换 openid 后下发 JWT。
- * agreed/seenVersions 保留参数签名，供调用方沿用登录页的协议快照。
- */
-export async function loginByWechat(
-  code?: string,
-  _agreed?: boolean,
-  _seenVersions?: Record<string, number>,
-): Promise<LoginResult> {
-  if (!code) {
-    throw new ApiError(400, '未取得微信授权码')
-  }
-  const token = await request<string>({
-    url: '/user/login',
+  const inviteCode = getInviteCode()
+  const user = await request<UserResponse>({
+    url: '/api/client/auth/register',
     method: 'POST',
-    form: true,
     token: '',
-    data: loginData({ code }),
+    data: {
+      username,
+      password,
+      nickname: nickname || undefined,
+      inviteCode: inviteCode || undefined,
+    },
   })
-  clearParentUserId()
-  const id = decodeJwtUserId(token) ?? 0
-  return {
-    token,
-    userInfo: { id, username: '', nickname: '', hasPassword: false, hasWechat: true },
-    isNewUser: false,
-  }
+  // 归因只提交一次：注册成功即清除本地邀请码
+  clearInviteCode()
+  // 注册成功后直接用同一组凭据登录，拿到 JWT 与完整用户信息
+  const login = await loginByPassword(username, password)
+  return { token: login.token, userInfo: toUserInfo(user), isNewUser: true }
 }
 
 export function bindWechat(_code?: string, _token?: string): Promise<UserInfo> {
   return Promise.reject(new ApiError(501, '当前服务暂不支持绑定微信'))
 }
 
+/** 当前用户：GET /api/client/user/me */
 export async function fetchUserInfo(token: string): Promise<UserInfo> {
-  const raw = await getUser(token)
-  const id = raw.user_id ?? decodeJwtUserId(token) ?? 0
-  return toUserInfo(id, raw.username ?? '', true)
+  const user = await request<UserResponse>({ url: '/api/client/user/me', token })
+  return toUserInfo(user)
+}
+
+/** 修改资料：PUT /api/client/user/me */
+export async function updateProfile(
+  token: string,
+  profile: { nickname?: string, phone?: string, email?: string },
+): Promise<UserInfo> {
+  const user = await request<UserResponse>({
+    url: '/api/client/user/me',
+    method: 'PUT',
+    token,
+    data: profile,
+  })
+  return toUserInfo(user)
+}
+
+/** 修改密码：PUT /api/client/auth/password；成功后 data 为 null，需用新密码重新登录 */
+export function changePassword(token: string, oldPassword: string, newPassword: string): Promise<null> {
+  return request<null>({
+    url: '/api/client/auth/password',
+    method: 'PUT',
+    token,
+    data: { oldPassword, newPassword },
+  })
 }

@@ -16,11 +16,12 @@ function loadUtil(file, injected = {}) {
   return exports
 }
 
-test('历史 WAITING_ROLE 由后台推进，终态及删除停止轮询', () => {
+test('等待确认说话人是暂停点，终态及删除停止轮询', () => {
   const status = loadUtil('taskStatus.ts')
-  assert.equal(status.needsPolling('WAITING_ROLE'), true)
-  assert.equal(status.statusLabel('WAITING_ROLE'), '正在生成报告')
+  assert.equal(status.needsPolling('WAITING_SPEAKER'), false)
+  assert.equal(status.statusLabel('WAITING_SPEAKER'), '等待确认说话人')
   assert.equal(status.needsPolling('TRANSCRIBING'), true)
+  assert.equal(status.needsPolling('QUEUED'), true)
   for (const terminal of ['COMPLETED', 'FAILED', 'INVALID', 'DELETING', 'DELETED']) {
     assert.equal(status.needsPolling(terminal), false, terminal)
   }
@@ -47,18 +48,20 @@ test('进度页只剩重定向：轮询与状态只有记录页一份', () => {
 
 test('网络及服务失败可重试，冲突与额度不足不误导自动重试', () => {
   class ApiError extends Error {
-    constructor(code, symbol) {
-      super('服务详情')
+    constructor(code, message, symbol) {
+      super(message)
       this.code = code
       this.symbol = symbol
     }
   }
   const errors = loadUtil('errors.ts', { require: () => ({ ApiError }) })
   assert.equal(errors.messageOf(new ApiError(0, null)), '网络不稳定，请检查网络后重试')
-  assert.equal(errors.messageOf(new ApiError(429, 'QUOTA_EXCEEDED')).includes('明天再来'), true)
+  assert.equal(errors.messageOf(new ApiError(429, null, 'QUOTA_EXCEEDED')).includes('明天再来'), true)
+  assert.equal(errors.messageOf(new ApiError(402, '积分不足，本次下载需要 5 积分', 'POINTS_SHORT')).includes('积分不足'), true)
+  assert.equal(errors.messageOf(new ApiError(410, null, 'LINK_EXPIRED')).includes('过期'), true)
   assert.equal(errors.isRetryable(new ApiError(503, null)), true)
-  assert.equal(errors.isRetryable(new ApiError(409, 'CONFLICT')), false)
-  assert.equal(errors.isRetryable(new ApiError(429, 'PROCESSING')), true)
+  assert.equal(errors.isRetryable(new ApiError(409, null, 'CONFLICT')), false)
+  assert.equal(errors.isRetryable(new ApiError(429, null, 'PROCESSING')), true)
 })
 
 test('离开页面后旧请求的错误不再提示，也不重新启动请求', async () => {

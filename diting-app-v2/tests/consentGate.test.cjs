@@ -159,90 +159,30 @@ test('授权页列出协议清单，同意与不同意都放行离开', async ()
   assert.deepEqual(second.nav, ['back'])
 })
 
-test('同意时登录：未登录传 code 走登录接口，已登录直接跳过', async () => {
-  const calls = []
-  const store = {
-    token: '',
-    userInfo: null,
-    consentRequired: false,
-    setLogin(value) { this.token = value },
-    ensureLogin: async () => true,
-  }
-  const first = pageHarness('pages/consent/index.vue', {
-    store,
-    deps: {
-      '@/api/auth': {
-        loginByWechat: async (code, agreed, seenVersions) => {
-          calls.push({ code, agreed, seenVersions })
-          return {
-            token: 'wx-token',
-            userInfo: { id: 1, username: 'wx', nickname: 'wx', hasPassword: false, hasWechat: true },
-            isNewUser: false,
-          }
-        },
-      },
-    },
-  })
+test('同意即放行，不再依赖登录态（登录在功能入口处理）', async () => {
+  // 未登录也直接同意离开：新后端没有微信 code 登录，登录推迟到上传等入口
+  const first = pageHarness('pages/consent/index.vue')
   await first.hooks.onLoad({})
   await first.state.agree()
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].code, 'wx-code')
-  assert.equal(calls[0].agreed, true)
-  assert.deepEqual({ ...calls[0].seenVersions }, {
-    软件许可及服务协议: 1,
-    隐私保护指引: 1,
-    个人信息收集与授权书: 1,
-    通话录音与语音识别授权协议: 1,
-    '第三方共享与 SDK 清单': 1,
-  })
-  assert.equal(store.token, 'wx-token')
   assert.deepEqual(first.nav, ['/pages/home/index'])
 
-  // 已有登录态：不再获取 code、不再调用登录接口
-  let loginCalled = false
+  // 已有登录态：同样直接离开
   const signedIn = pageHarness('pages/consent/index.vue', {
-    store: { ...store, token: 'existing' },
-    deps: {
-      '@/api/auth': {
-        loginByWechat: async () => {
-          loginCalled = true
-          throw new Error('不该调用')
-        },
-      },
-    },
-    uni: {
-      login: () => {
-        loginCalled = true
-      },
-    },
+    store: { token: 'existing', userInfo: null, consentRequired: false, setLogin() {}, ensureLogin: async () => true },
   })
   await signedIn.hooks.onLoad({})
   await signedIn.state.agree()
-  assert.equal(loginCalled, false)
   assert.deepEqual(signedIn.nav, ['/pages/home/index'])
 })
 
-test('登录失败留在授权页并提示，不放行', async () => {
-  const store = {
-    token: '',
-    userInfo: null,
-    consentRequired: false,
-    setLogin(value) { this.token = value },
-    ensureLogin: async () => true,
-  }
+test('未登录同意后也放行；登录失败不再阻塞授权', async () => {
+  // 授权与登录解耦：同意动作不会因为登录不可用而把人留在授权页
   const failed = pageHarness('pages/consent/index.vue', {
-    store,
-    deps: {
-      '@/api/auth': { loginByWechat: async () => { throw new Error('微信登录失败') } },
-      '@/utils/errors': { messageOf: error => error.message },
-    },
+    store: { token: '', userInfo: null, consentRequired: false, setLogin() {}, ensureLogin: async () => false },
   })
   await failed.hooks.onLoad({})
   await failed.state.agree()
-  assert.deepEqual(failed.nav, [])
-  assert.equal(store.token, '')
-  assert.equal(failed.state.errorText.value, '微信登录失败')
-  assert.match(failed.template, /gate-error/)
+  assert.deepEqual(failed.nav, ['/pages/home/index'])
 })
 
 test('协议来自接口，数量不写死', async () => {

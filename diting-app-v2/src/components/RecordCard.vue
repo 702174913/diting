@@ -21,6 +21,9 @@ const isRunning = computed(() => taskRunning(props.record.status))
 const summary = computed(() => taskSummary(props.record))
 const variant = computed(() => summary.value.variant)
 
+/** 列表摘要没有时长字段（后端 summary 不下发），未知时长不显示成「0 秒」 */
+const durationText = computed(() => props.record.durationSec > 0 ? formatDuration(props.record.durationSec) : '时长待出')
+
 const icon = computed(() => {
   if (variant.value === 'pass') {
     return checkSage
@@ -46,7 +49,7 @@ function pressLong() {
     </view>
     <view class="rec-mid">
       <text class="rec-ti">{{ formatDateTime(record.createdAt) }}</text>
-      <text class="rec-mt">{{ formatDuration(record.durationSec) }}</text>
+      <text class="rec-mt">{{ durationText }}</text>
       <text
         class="pill"
         :class="{ 'pill-pass': variant === 'pass', 'pill-run': variant === 'run' }"

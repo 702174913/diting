@@ -34,9 +34,9 @@ test('OCR句子依据sourceAssetId显示真实图片，不伪造说话人/00:00'
   assert.equal(errors.length, 0)
   assert.equal(template.errors.length, 0)
   assert.equal(label({ sourceAssetId: 7, role: null, speakerId: null }, '图片 2 · 截图.png'), '图片 2 · 截图.png')
-  assert.match(descriptor.template.content, /sentence\.sourceAssetId != null \? speakerLabel/)
+  assert.match(descriptor.template.content, /sentence\.sourceAssetId != null \|\| sentence\.hasTiming === false \? speakerLabel/)
 })
 
-test('普通音频句子直接展示听悟 SpeakerId，不按角色或字母重命名', () => {
+test('普通音频句子直接展示说话人编号，不按角色或字母重命名', () => {
   assert.equal(label({ sourceAssetId: null, role: 'AGENT', speakerId: 27 }), '说话人 27')
 })

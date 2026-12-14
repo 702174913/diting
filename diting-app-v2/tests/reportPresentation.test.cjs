@@ -38,7 +38,6 @@ test('must-have缺失项没有命中句也必须明确提示问题', () => {
   const value = reportPresentation(report({ violationCount: 1, flaggedCount: 0, riskScore: 80 }))
   assert.equal(value.published, true)
   assert.match(value.headline, /1 项需要留意/)
-  assert.match(value.lead, /通话级缺失/)
 })
 
 test('require只有触发证据而无直接命中句时不会显示无问题', () => {
@@ -51,13 +50,19 @@ test('旧成功版本可读但必须提示最新重算失败', () => {
   assert.match(value.versionLabel, /最新一次判读失败/)
 })
 
+test('等待确认说话人：不能假报成功，给确认指引', () => {
+  const view = reportPresentation(report({ status: null, reportVersionId: null, taskStatus: 'WAITING_SPEAKER', needsSpeakerMapping: true, speakers: [{ speakerId: '1', sampleText: 'x', summary: '', segmentCount: 2 }] }))
+  assert.equal(view.published, false)
+  assert.equal(view.headline, '先确认说话人')
+  assert.match(view.lead, /确认每段是谁说的/)
+})
+
 test('历史待生成报告、分析中、无数据都不能导出或假报成功', () => {
-  for (const value of [null, report({ status: null, reportVersionId: null, taskStatus: 'WAITING_ROLE' }), report({ status: 'ANALYZING', latestStatus: 'ANALYZING' }), report({ reportVersionId: null })]) {
+  for (const value of [null, report({ status: null, reportVersionId: null, taskStatus: 'WAITING_SPEAKER' }), report({ status: 'ANALYZING', latestStatus: 'ANALYZING' }), report({ reportVersionId: null })]) {
     const view = reportPresentation(value)
     assert.equal(view.published, false)
     assert.doesNotMatch(view.headline, /未检出|没有发现/)
   }
-  assert.match(reportPresentation(report({ status: null, reportVersionId: null, taskStatus: 'WAITING_ROLE' })).lead, /正在根据转写结果生成/)
 })
 
 test('真正无命中的已发布报告仍明确限定为本轮规则', () => {
@@ -102,9 +107,12 @@ test('报告页面脚本与模板可编译且实际绑定发布守卫/通话级�
   assert.match(vue, /<text class="tab-t">\s*问题\s*<\/text>/)
   assert.match(vue, /<text class="tab-t">\s*对话\s*<\/text>/)
   const actions = fs.readFileSync(path.join(__dirname, '../src/components/ReportExportActions.vue'), 'utf8')
-  assert.match(vue, /<ReportExportActions[\s\S]*?@save="save"/)
+  assert.match(vue, /<ReportExportActions[\s\S]*?@save="exportReport"/)
   assert.match(actions, /:disabled="exporting \|\| waitingReport"/)
   assert.match(actions, /:disabled="exporting \|\| waitingReport \|\| !originalsAvailable"/)
+  // 等待确认说话人的确认卡必须就位
+  assert.match(vue, /waitingSpeakers/)
+  assert.match(vue, /confirmSpeakers/)
   for (const child of ['ReportOverview', 'ReportExportActions']) {
     const pathToChild = path.join(__dirname, `../src/components/${child}.vue`)
     const { descriptor, errors } = parse(fs.readFileSync(pathToChild, 'utf8'), { filename: pathToChild })

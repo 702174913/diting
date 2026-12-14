@@ -6,9 +6,10 @@ import type { MatchItem } from '@/types/api'
 
 const props = defineProps<{ match: MatchItem }>()
 
-const speakerLabel = computed(() => props.match.source === 'IMAGE'
-  ? '图片识别文字'
-  : `说话人 ${props.match.speaker || '未知'}`)
+const speakerLabel = computed(() => props.match.label
+  ?? (props.match.source === 'IMAGE'
+    ? '图片识别文字'
+    : `说话人 ${props.match.speaker || '未知'}`))
 
 const parts = computed(() => {
   const { content, hitTexts } = props.match

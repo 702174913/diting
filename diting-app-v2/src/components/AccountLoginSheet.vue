@@ -1,10 +1,9 @@
 <script setup lang="ts">
-/** 账号入口；微信首登须显式阅读协议并提交快照，不存储密码。 */
+/** 账号入口；注册须显式阅读协议并勾选同意，不存储密码。 */
 import { onMounted, ref } from 'vue'
 import { fetchAgreementVersions, fetchAgreements } from '@/api/agreement'
 import type { AgreementItem } from '@/api/agreement'
-import { loginByPassword, loginByWechat, registerAccount } from '@/api/auth'
-import { ApiError } from '@/api/request'
+import { loginByPassword, registerAccount } from '@/api/auth'
 import { useUserStore } from '@/stores/user'
 import { messageOf } from '@/utils/errors'
 
@@ -20,20 +19,18 @@ const emit = defineEmits<{
 
 const userStore = useUserStore()
 const registering = ref(false)
+const nickname = ref('')
 const username = ref('')
 const password = ref('')
 const busy = ref(false)
 const errorText = ref('')
 const agreed = ref(false)
 const agreementList = ref<AgreementItem[]>([])
-const seenVersions = ref<Record<string, number>>({})
+const seenVersions = ref<Record<string, string>>({})
 const agreementsLoading = ref(false)
-const isWeChatMiniProgram = ref(false)
-// #ifdef MP-WEIXIN
-isWeChatMiniProgram.value = true
-// #endif
+
 onMounted(() => {
-  if (isWeChatMiniProgram.value) {
+  if (registering.value) {
     void loadAgreements()
   }
 })
@@ -56,7 +53,7 @@ function toggleMode() {
   }
 }
 
-/** 注册及微信首登展示协议清单与版本快照；前端未加载完整时不允许勾选。 */
+/** 注册前展示协议清单与版本快照；前端未加载完整时不允许勾选。 */
 async function loadAgreements() {
   agreementsLoading.value = true
   try {
@@ -73,7 +70,7 @@ async function loadAgreements() {
 }
 
 function toggleAgreement() {
-  // 数量以接口下发的清单为准：后台增删协议后这里不该再写死 4
+  // 数量以接口下发的清单为准：后端增删协议后这里不该再写死 4
   if (!agreementsLoading.value && agreementList.value.length > 0
     && Object.keys(seenVersions.value).length === agreementList.value.length) {
     agreed.value = !agreed.value
@@ -84,13 +81,16 @@ function openAgreement(key: string) {
   uni.navigateTo({ url: `/pages/agreement/index?key=${encodeURIComponent(key)}` })
 }
 
-function onUsernameInput(event: { detail: { value: string } }) {
-  username.value = event.detail.value
+/** uni 的 input 事件在小程序端是 { detail: { value } }，H5 端是原生 InputEvent：两者都取 */
+function bindInput(write: (value: string) => void) {
+  return (event: InputEvent) => {
+    const source = event as unknown as { detail?: { value?: string }, target?: { value?: string } }
+    write(String(source.detail?.value ?? source.target?.value ?? ''))
+  }
 }
 
-function onPasswordInput(event: { detail: { value: string } }) {
-  password.value = event.detail.value
-}
+const onUsernameInput = bindInput(value => (username.value = value))
+const onPasswordInput = bindInput(value => (password.value = value))
 
 function currentInput(index: number, fallback: string): string {
   // H5 自动填充及快速点击可能晚于 uni-input 的 v-model 事件；提交时以实际输入框为准。
@@ -103,42 +103,6 @@ function currentInput(index: number, fallback: string): string {
   return fallback
 }
 
-async function submitWechat() {
-  if (busy.value || !props.visible) {
-    return
-  }
-  if (!agreed.value || agreementList.value.length === 0
-    || Object.keys(seenVersions.value).length !== agreementList.value.length) {
-    errorText.value = '请先阅读并同意当前全部协议'
-    return
-  }
-  busy.value = true
-  errorText.value = ''
-  try {
-    const code = await new Promise<string>((resolve, reject) => {
-      uni.login({
-        provider: 'weixin',
-        success: result => (result.code ? resolve(result.code) : reject(new Error('未取得微信授权码'))),
-        fail: reject,
-      })
-    })
-    const result = await loginByWechat(code, true, seenVersions.value)
-    userStore.setLogin(result.token)
-    userStore.userInfo = result.userInfo
-    emit('success')
-  }
-  catch (error) {
-    errorText.value = messageOf(error)
-    if (error instanceof ApiError && error.code === 409) {
-      agreed.value = false
-      void loadAgreements()
-    }
-  }
-  finally {
-    busy.value = false
-  }
-}
-
 async function submit() {
   if (busy.value || !props.visible) {
     return
@@ -149,8 +113,10 @@ async function submit() {
     errorText.value = '请填写账号和密码'
     return
   }
-  if (registering.value && (name.length < 4 || name.length > 32 || secret.length < 8 || secret.length > 64)) {
-    errorText.value = '账号需 4–32 位，密码需 8–64 位'
+  if (registering.value
+    && (name.length < 3 || name.length > 32 || !/^\w+$/i.test(name)
+      || secret.length < 6 || secret.length > 64)) {
+    errorText.value = '账号需 3–32 位字母、数字或下划线；密码需 6–64 位'
     return
   }
   if (registering.value && !agreed.value) {
@@ -160,12 +126,11 @@ async function submit() {
   busy.value = true
   errorText.value = ''
   try {
-    // 注册必须带同意快照；版本对不上（admin 刚更新过协议）时后端 409，前端提示重看
+    // 注册必须带协议阅读记录；注册成功即用同一组凭据登录
     const result = registering.value
-      ? await registerAccount(name, secret, agreed.value, seenVersions.value)
+      ? await registerAccount(name, secret, agreed.value, seenVersions.value, nickname.value.trim())
       : await loginByPassword(name, secret)
-    userStore.setLogin(result.token)
-    userStore.userInfo = result.userInfo
+    userStore.setLogin(result.token, result.userInfo)
     password.value = ''
     emit('success')
   }
@@ -189,6 +154,15 @@ async function submit() {
       <text class="auth-desc">{{ purpose || '登录后，只有你能看见自己的记录。' }}</text>
 
       <view class="auth-form">
+        <text v-if="registering" class="auth-label">昵称（选填）</text>
+        <input
+          v-if="registering"
+          v-model="nickname"
+          class="auth-input"
+          type="text"
+          maxlength="32"
+          placeholder="想被怎么称呼"
+        >
         <text class="auth-label">账号</text>
         <input
           v-model="username"
@@ -211,7 +185,7 @@ async function submit() {
           @confirm="submit"
         >
         <text v-if="errorText" class="auth-error" role="alert">{{ errorText }}</text>
-        <view v-if="registering || isWeChatMiniProgram" class="auth-consent">
+        <view v-if="registering" class="auth-consent">
           <view
             class="auth-checkbox"
             :class="{ checked: agreed }"
@@ -231,11 +205,6 @@ async function submit() {
             <text v-if="agreementList.length === 0">用户协议（正在载入…）</text>
           </text>
         </view>
-        <!-- #ifdef MP-WEIXIN -->
-        <button class="btn btn-main btn-block auth-submit" :disabled="busy || agreementsLoading || agreementList.length === 0" @click="submitWechat">
-          {{ busy ? '请稍候…' : '同意并用微信登录' }}
-        </button>
-        <!-- #endif -->
         <button class="btn btn-main btn-block auth-submit" :disabled="busy" @click="submit">
           {{ busy ? '请稍候…' : registering ? '注册并登录' : '账号密码登录' }}
         </button>

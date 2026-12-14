@@ -3,19 +3,25 @@
  * Tab 4「安心」——把边界写在明处。
  * 这一屏不卖功能，只回答「你会不会拿我的东西去做别的」。
  * 不该做的事逐条列出，比任何承诺话术都更可信。
+ * 同时承载积分与邀请（新后端 /api/client/points、/api/client/invite）。
  */
 import { onShareAppMessage, onShow } from '@dcloudio/uni-app'
 import { ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
-import { bindWechat } from '@/api/auth'
 import { messageOf } from '@/utils/errors'
 import { useUserStore } from '@/stores/user'
 import { requireH5Login } from '@/utils/h5Auth'
 import { getDeletionReceipt } from '@/utils/deletionReceipt'
 import { useShareContent } from '@/utils/share'
+import { checkin, fetchPoints } from '@/api/points'
+import { fetchInvite } from '@/api/invite'
+import type { InviteSummary, PointsSummary } from '@/types/api'
+import { ApiError } from '@/api/request'
 
 const userStore = useUserStore()
-const bindingWechat = ref(false)
+const points = ref<PointsSummary | null>(null)
+const invite = ref<InviteSummary | null>(null)
+const checkingIn = ref(false)
 
 // #ifdef MP-WEIXIN
 onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
@@ -65,7 +71,7 @@ const faqs = [
   },
   {
     q: '怎么收费？',
-    a: '第一次免费。之后按录音数量或整理深度计价，页面上都会写明，不会自动续费。',
+    a: '按积分计费：录音按分钟、图片按张，提交前会算清本次要扣多少。签到、注册奖励、邀请好友都能攒积分；任务失败会自动退回已扣积分，PDF 报告首次下载单独计费。',
   },
   {
     q: '别人会知道我用过吗？',
@@ -92,33 +98,61 @@ function openGuide() {
   uni.navigateTo({ url: '/pages/welcome/index' })
 }
 
-/** 在已有账号上绑定当前微信，不创建第二个账号；已被他人绑定由服务端 409 拒绝。 */
-async function bindCurrentWechat() {
+/** 每日签到：重复签到由后端 409 拒绝，前端按「已签到」处理 */
+async function doCheckin() {
   const token = userStore.token
-  if (!token || bindingWechat.value || userStore.userInfo?.hasWechat) {
+  if (!token || checkingIn.value || points.value?.checkedInToday) {
     return
   }
-  bindingWechat.value = true
+  checkingIn.value = true
   try {
-    const code = await new Promise<string>((resolve, reject) => {
-      uni.login({
-        provider: 'weixin',
-        success: result => (result.code ? resolve(result.code) : reject(new Error('未取得微信授权码'))),
-        fail: reject,
-      })
-    })
-    const info = await bindWechat(code, token)
+    const summary = await checkin(token)
     if (token === userStore.token) {
-      userStore.userInfo = info
-      uni.showToast({ title: '微信已绑定', icon: 'success' })
+      points.value = summary
+      uni.showToast({ title: `签到成功，+${summary.checkinReward} 积分`, icon: 'none' })
     }
   }
   catch (error) {
-    uni.showToast({ title: messageOf(error), icon: 'none' })
+    if (error instanceof ApiError && (error.code === 409 || error.symbol === 'CONFLICT')) {
+      // 今天已经签过：把本地状态对齐成已签到
+      await loadPoints().catch(() => {})
+      uni.showToast({ title: '今天已经签过了', icon: 'none' })
+    }
+    else {
+      uni.showToast({ title: messageOf(error), icon: 'none' })
+    }
   }
   finally {
-    bindingWechat.value = false
+    checkingIn.value = false
   }
+}
+
+async function loadPoints() {
+  const token = userStore.token
+  if (!token) {
+    return
+  }
+  const [pointsResult, inviteResult] = await Promise.allSettled([fetchPoints(token), fetchInvite(token)])
+  if (token === userStore.token) {
+    if (pointsResult.status === 'fulfilled') {
+      points.value = pointsResult.value
+    }
+    if (inviteResult.status === 'fulfilled') {
+      invite.value = inviteResult.value
+    }
+  }
+}
+
+function copyInviteCode() {
+  const code = invite.value?.inviteCode || userStore.userInfo?.inviteCode
+  if (!code) {
+    return
+  }
+  uni.setClipboardData({
+    data: code,
+    success: () => uni.showToast({ title: '邀请码已复制', icon: 'none' }),
+    fail: () => uni.showToast({ title: '复制失败，请手动记录', icon: 'none' }),
+  })
 }
 
 onShow(() => {
@@ -126,8 +160,11 @@ onShow(() => {
   if (!userStore.token && getDeletionReceipt()) {
     return
   }
-  if (requireH5Login(userStore.token, 'about') && userStore.token && !userStore.userInfo) {
-    void userStore.loadUserInfo().catch(() => {})
+  if (requireH5Login(userStore.token, 'about')) {
+    if (userStore.token && !userStore.userInfo) {
+      void userStore.loadUserInfo().catch(() => {})
+    }
+    void loadPoints().catch(() => {})
   }
 })
 </script>
@@ -183,14 +220,42 @@ onShow(() => {
 
     <!-- #ifdef MP-WEIXIN -->
     <view v-if="userStore.token" class="list">
-      <text class="list-t">账号与微信</text>
-      <view v-if="userStore.userInfo?.hasWechat" class="li li-last">
-        <text class="li-k">✓</text>
-        <text class="li-t">已绑定当前微信登录</text>
+      <text class="list-t">我的积分</text>
+      <view v-if="points" class="li">
+        <text class="li-k">·</text>
+        <text class="li-t">当前余额 {{ points.balance }} 分</text>
       </view>
-      <view v-else class="li li-last li-link" role="button" tabindex="0" @click="bindCurrentWechat">
+      <view v-if="points && points.checkedInToday" class="li">
+        <text class="li-k">✓</text>
+        <text class="li-t">今天已签到</text>
+      </view>
+      <view v-else class="li li-link" role="button" tabindex="0" @click="doCheckin">
         <text class="li-k">→</text>
-        <text class="li-t">{{ bindingWechat ? '绑定中…' : '把这个账号绑定到当前微信' }}</text>
+        <text class="li-t">{{ checkingIn ? '签到中…' : `每日签到，领 ${points?.checkinReward ?? 5} 积分` }}</text>
+      </view>
+      <view v-if="points && points.expiringSoonPoints > 0" class="li">
+        <text class="li-k">·</text>
+        <text class="li-t">{{ points.expiringSoonPoints }} 分将在 7 天内到期</text>
+      </view>
+      <view class="li li-last">
+        <text class="li-k">·</text>
+        <text class="li-t">质检按积分计费；任务失败自动退回已扣积分</text>
+      </view>
+    </view>
+
+    <view v-if="userStore.token" class="list">
+      <text class="list-t">邀请好友</text>
+      <view v-if="invite" class="li li-link" role="button" tabindex="0" @click="copyInviteCode">
+        <text class="li-k">·</text>
+        <text class="li-t">我的邀请码 {{ invite.inviteCode }}（点击复制）</text>
+      </view>
+      <view v-if="invite" class="li">
+        <text class="li-k">✓</text>
+        <text class="li-t">已邀请 {{ invite.inviteCount }} 人，累计得 {{ invite.totalReward }} 积分</text>
+      </view>
+      <view v-if="invite" class="li li-last">
+        <text class="li-k">·</text>
+        <text class="li-t">每邀 1 人得 {{ invite.rewardPerInvite }} 分，每天最多 {{ invite.dailyLimit }} 人</text>
       </view>
     </view>
     <!-- #endif -->

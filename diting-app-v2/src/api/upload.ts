@@ -1,225 +1,51 @@
-/** multipart 上传和分类提交；沿用页面现有的上传会话及重试交互。 */
-import { configureMap } from './configure'
-import { ApiError, BASE_URL, unwrapEnvelope } from './request'
-import { addAudioTranslation } from './tingwu'
-import { AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, MAX_IMAGES, MAX_UPLOAD_BYTES } from '@/utils/choose'
-import type { QuotaSnapshot } from '@/types/api'
-
-export interface UploadSign {
-  uploadId: number
-  objectKey: string
-  uploadUrl: string
-  /** multipart 固定为 POST */
-  method: string
-  headers: Record<string, string>
-  expiresAt: string
-  cleanupAfter: string
-}
-
-export interface UploadComplete {
-  uploadId: number
-  status: 'SIGNED' | 'VERIFIED' | 'CONSUMED'
-  sizeBytes: number | null
-  durationMs: number | null
-  mediaFormat: string | null
-  filename: string
-  contentHash: string | null
-}
-
-/** 同意条款版本：本后端不校验，保留常量供页面/文案使用 */
-export const CONSENT_VERSION = 'v1'
-
-export { MAX_UPLOAD_BYTES } from '@/utils/choose'
-
-interface UploadedFile {
-  fileName: string
-  originalName: string
-}
-
-const signs = new Map<number, UploadSign>()
-const uploads = new Map<number, UploadedFile>()
-let counter = 0
-
-/** 配置项转正整数，取不到或非法时用兜底值 */
-function toPositiveInt(raw: string | undefined, fallback: number): number {
-  const value = Number(raw)
-  return Number.isFinite(value) && value > 0 ? Math.trunc(value) : fallback
-}
-
-/** 额度预检：免费份数 / 录音时长上限 / 风险阈值来自 /configure/list，取不到用兜底值 */
-export async function fetchQuota(_token: string): Promise<QuotaSnapshot> {
-  const config = await configureMap(_token)
-  const limit = toPositiveInt(config['每日免费份数'], 3)
-  return {
-    businessDate: new Date().toISOString().slice(0, 10),
-    limit,
-    reserved: 0,
-    consumed: 0,
-    remaining: limit,
-    maxRecordingSeconds: toPositiveInt(config['最长录音时长'], 300),
-    riskThreshold: toPositiveInt(config['风险阈值'], 0),
-  }
-}
-
-/** 申请上传会话：分配本地 uploadId；token 通过上传地址的 query 传给后端 */
-export function signUpload(filename: string, _declaredSize: number, token: string): Promise<UploadSign> {
-  const extension = filename.split('.').pop()?.toLowerCase() ?? ''
-  if (![...AUDIO_EXTENSIONS, ...IMAGE_EXTENSIONS].includes(extension)) {
-    return Promise.reject(new ApiError(422, '仅支持 MP3 音频、JPG/PNG 图片'))
-  }
-  if (_declaredSize <= 0 || _declaredSize > MAX_UPLOAD_BYTES) {
-    return Promise.reject(new ApiError(422, '文件为空或超过 10MB，请重新选择'))
-  }
-  const uploadId = ++counter
-  const sign: UploadSign = {
-    uploadId,
-    objectKey: filename,
-    uploadUrl: `${BASE_URL}/upload/upload_file${token ? `?token=${encodeURIComponent(token)}` : ''}`,
-    method: 'POST',
-    headers: {},
-    expiresAt: '',
-    cleanupAfter: '',
-  }
-  signs.set(uploadId, sign)
-  return Promise.resolve(sign)
-}
-
-/** 预签名刷新在本后端无意义：返回同一会话，重试沿用即可 */
-export function refreshUpload(uploadId: number, token: string): Promise<UploadSign> {
-  const existing = signs.get(uploadId)
-  if (existing) {
-    return Promise.resolve(existing)
-  }
-  return signUpload('', 0, token)
-}
-
-/** 上传完成校验：直接回读 multipart 上传时落库的结果 */
-export function completeUpload(uploadId: number, _token: string): Promise<UploadComplete> {
-  const stored = uploads.get(uploadId)
-  if (!stored) {
-    return Promise.reject(new ApiError(409, '上传会话已失效，请重新上传', 'CONFLICT'))
-  }
-  return Promise.resolve({
-    uploadId,
-    status: 'VERIFIED',
-    sizeBytes: null,
-    durationMs: null,
-    mediaFormat: null,
-    filename: stored.originalName,
-    contentHash: null,
-  })
-}
-
-/** 提交的问卷作答：题目 id 与选项 id */
-export interface QuestionSubmission {
-  question_id: number
-  question_answer_id: number
-}
-
-/** 同次提交允许最多一段 MP3 与最多六张图片（可混合）；返回后端给出的新记录 ID（拿不到时为 null）。 */
-export async function submitTask(
-  uploadIds: number[],
-  declaredDurationSec: number | undefined,
-  token: string,
-  _idempotencyKey?: string,
-  questions: QuestionSubmission[] = [],
-): Promise<number | null> {
-  if (uploadIds.length === 0) {
-    throw new ApiError(400, '没有可提交的文件，请重新上传')
-  }
-  const files = uploadIds.map((id) => {
-    const file = uploads.get(id)
-    if (!file) {
-      throw new ApiError(409, '上传会话已失效，请重新上传', 'CONFLICT')
-    }
-    return file
-  })
-  const audio = files.filter(file => /\.mp3$/i.test(file.originalName))
-  const pictures = files.filter(file => /\.(jpg|png)$/i.test(file.originalName))
-  if (audio.length + pictures.length !== files.length
-    || audio.length > 1 || pictures.length > MAX_IMAGES) {
-    throw new ApiError(422, '请提交最多一段 MP3 音频和最多六张 JPG/PNG 图片')
-  }
-  // 不选的类别传空串；文件名只作展示，上传返回名必须原样交给后端。
-  const id = await addAudioTranslation({
-    picture_names: pictures.map(file => file.originalName).join(','),
-    pictures: pictures.map(file => file.fileName).join(','),
-    audio_name: audio[0]?.originalName ?? '',
-    audio: audio[0]?.fileName ?? '',
-    audio_duration: audio.length && Number.isFinite(declaredDurationSec)
-      ? Math.max(0, Math.ceil(declaredDurationSec!)) : 0,
-    questions: JSON.stringify(questions),
-  }, token)
-  uploadIds.forEach((uploadId) => {
-    uploads.delete(uploadId)
-    signs.delete(uploadId)
-  })
-  return id
-}
-
-interface UploadFileResult {
-  statusCode?: number
-  data?: string
-}
-
-interface FileSystemManagerLike {
-  readFile: (options: {
-    filePath: string
-    success: (res: { data: ArrayBuffer }) => void
-    fail: (err: unknown) => void
-  }) => void
-}
-
-function acceptUploadResponse(sign: UploadSign, raw: string, statusCode = 200): void {
-  let body: unknown
-  try {
-    body = JSON.parse(raw)
-  }
-  catch {
-    throw new ApiError(statusCode, '上传响应格式不正确，请重试')
-  }
-  const token = decodeURIComponent(sign.uploadUrl.split('token=')[1] ?? '')
-  const value = unwrapEnvelope<unknown>(body, statusCode, token)
-  if (typeof value !== 'string' || !value.trim()) {
-    throw new ApiError(500, '上传未返回文件名，请重试')
-  }
-  uploads.set(sign.uploadId, { fileName: value, originalName: sign.objectKey })
-}
-
 /**
- * 原始字节上传（实际为 multipart）：
- * - 微信小程序：uni.uploadFile 发送文件，可拿到上传进度；
- * - H5：fetch + FormData 明确禁止携带 cookie；无可靠百分比时只展示上传阶段。
+ * 上传接口（新后端 /api/client/upload/**）：
+ * - 录音：POST /api/client/upload/audio，multipart 字段 `file`，单文件；
+ * - 图片：POST /api/client/upload/images，multipart 字段 `files`（可多个），一次批量上传计 1 次；
+ *   微信端 wx.uploadFile 只支持单文件，批量图片用手工 multipart 一次发出，
+ *   避免一次多张被按多次请求计入每日上传次数（upload.daily.max，默认 3 次）。
+ * 返回 UploadResponse：id 用于提交质检（audioUploadId / imageUploadIds）。
  */
-export function uploadRaw(
-  sign: UploadSign,
-  filePath: string,
-  onProgress?: (percent: number | null) => void,
-): Promise<void> {
-  const fs = (uni as unknown as { getFileSystemManager?: () => FileSystemManagerLike })
-    .getFileSystemManager?.()
-  if (fs) {
-    return uploadViaUni(sign, filePath, onProgress)
+import { ApiError, BASE_URL, bearerHeader, unwrapEnvelope } from './request'
+import { AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, MAX_AUDIO_BYTES, MAX_IMAGES, MAX_IMAGE_BYTES } from '@/utils/choose'
+import type { UploadResponse } from '@/types/api'
+
+/** 解析上传响应：uni.uploadFile 在小程序里给 string，H5 fetch 里给已解析对象 */
+function parseUploadResponse<T>(raw: unknown, statusCode: number, token: string): T {
+  let body: unknown = raw
+  if (typeof raw === 'string') {
+    try {
+      body = JSON.parse(raw)
+    }
+    catch {
+      throw new ApiError(statusCode >= 400 ? statusCode : 500, '上传响应格式不正确，请重试')
+    }
   }
-  return uploadViaBrowser(sign, filePath, onProgress)
+  return unwrapEnvelope<T>(body, statusCode, token)
 }
 
-function uploadViaUni(
-  sign: UploadSign,
-  filePath: string,
+/* ---------- 录音：uni.uploadFile（有进度） / H5 FormData ---------- */
+
+export function uploadAudio(
+  file: { path: string, name: string },
+  token: string,
   onProgress?: (percent: number | null) => void,
-): Promise<void> {
-  onProgress?.(null)
-  return new Promise<void>((resolve, reject) => {
+): Promise<UploadResponse> {
+  const url = `${BASE_URL}/api/client/upload/audio`
+  const header = bearerHeader(token)
+  if (typeof document !== 'undefined' && typeof fetch === 'function') {
+    onProgress?.(null)
+    return uploadAudioInBrowser(url, header, file, onProgress)
+  }
+  return new Promise<UploadResponse>((resolve, reject) => {
     const task = uni.uploadFile({
-      url: sign.uploadUrl,
-      filePath,
+      url,
+      filePath: file.path,
       name: 'file',
-      header: sign.headers,
-      success: (res: UploadFileResult) => {
+      header,
+      success: (res: { statusCode?: number, data?: string }) => {
         try {
-          acceptUploadResponse(sign, typeof res.data === 'string' ? res.data : '', res.statusCode ?? 200)
-          resolve()
+          resolve(parseUploadResponse<UploadResponse>(res.data ?? '', res.statusCode ?? 200, token))
         }
         catch (error) {
           reject(error instanceof Error ? error : new Error('上传失败，请重试'))
@@ -233,22 +59,190 @@ function uploadViaUni(
   })
 }
 
-async function uploadViaBrowser(
-  sign: UploadSign,
-  filePath: string,
+async function uploadAudioInBrowser(
+  url: string,
+  header: Record<string, string>,
+  file: { path: string, name: string },
   onProgress?: (percent: number | null) => void,
-): Promise<void> {
-  onProgress?.(null)
-  const source = await fetch(filePath, { credentials: 'omit' })
+): Promise<UploadResponse> {
+  const source = await fetch(file.path, { credentials: 'omit' })
   if (!source.ok) {
-    throw new ApiError(source.status, '读取所选文件失败，请重新选择')
+    throw new ApiError(source.status, '读取所选录音失败，请重新选择')
   }
   const form = new FormData()
-  form.append('file', await source.blob(), sign.objectKey)
+  form.append('file', await source.blob(), file.name)
+  onProgress?.(null)
   // 不手写 Content-Type，由浏览器生成 multipart boundary。
-  const response = await fetch(sign.uploadUrl, {
-    method: 'POST', credentials: 'omit', headers: sign.headers, body: form,
-  })
-  acceptUploadResponse(sign, await response.text(), response.status)
+  const response = await fetch(url, { method: 'POST', credentials: 'omit', headers: header, body: form })
   onProgress?.(100)
+  return parseUploadResponse<UploadResponse>(await response.text(), response.status, header.Authorization ? tokenOf(header.Authorization) : '')
+}
+
+function tokenOf(authorization: string): string {
+  return authorization.replace(/^Bearer\s+/i, '')
+}
+
+/* ---------- 图片批量：一次请求、多个 `files` 字段 ---------- */
+
+/** H5：FormData 原生支持同名多字段 */
+async function uploadImagesInBrowser(
+  url: string,
+  header: Record<string, string>,
+  files: { path: string, name: string }[],
+  token: string,
+): Promise<UploadResponse[]> {
+  const form = new FormData()
+  for (const file of files) {
+    const source = await fetch(file.path, { credentials: 'omit' })
+    if (!source.ok) {
+      throw new ApiError(source.status, '读取所选图片失败，请重新选择')
+    }
+    form.append('files', await source.blob(), file.name)
+  }
+  const response = await fetch(url, { method: 'POST', credentials: 'omit', headers: header, body: form })
+  return parseUploadResponse<UploadResponse[]>(await response.text(), response.status, token)
+}
+
+/** 微信端：手工拼 multipart/form-data（request 支持 ArrayBuffer 原样发送） */
+async function uploadImagesInMp(
+  url: string,
+  header: Record<string, string>,
+  files: { path: string, name: string, size: number, type?: string }[],
+  token: string,
+): Promise<UploadResponse[]> {
+  const fs = (uni as unknown as {
+    getFileSystemManager?: () => {
+      readFile: (options: {
+        filePath: string
+        success: (res: { data: ArrayBuffer }) => void
+        fail: (err: unknown) => void
+      }) => void
+    }
+  }).getFileSystemManager?.()
+  if (!fs?.readFile) {
+    throw new ApiError(501, '当前平台暂不支持批量上传图片')
+  }
+  const boundary = `diting${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+  const chunks: Uint8Array[] = []
+
+  for (const file of files) {
+    const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+      fs.readFile({
+        filePath: file.path,
+        success: res => resolve(new Uint8Array(res.data)),
+        fail: () => reject(new ApiError(500, `读取图片失败：${file.name}`)),
+      })
+    })
+    const type = file.type || 'application/octet-stream'
+    chunks.push(encodeUtf8(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${file.name}"\r\nContent-Type: ${type}\r\n\r\n`))
+    chunks.push(bytes)
+    chunks.push(encodeUtf8('\r\n'))
+  }
+  chunks.push(encodeUtf8(`--${boundary}--\r\n`))
+
+  let length = 0
+  for (const chunk of chunks) {
+    length += chunk.length
+  }
+  const body = new Uint8Array(length)
+  let offset = 0
+  for (const chunk of chunks) {
+    body.set(chunk, offset)
+    offset += chunk.length
+  }
+
+  return new Promise<UploadResponse[]>((resolve, reject) => {
+    uni.request({
+      url,
+      method: 'POST',
+      header: {
+        ...header,
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      },
+      data: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer,
+      success: (res) => {
+        try {
+          resolve(parseUploadResponse<UploadResponse[]>(res.data, res.statusCode, token))
+        }
+        catch (error) {
+          reject(error instanceof Error ? error : new Error('上传失败，请重试'))
+        }
+      },
+      fail: err => reject(err instanceof Error ? err : new Error('上传失败，请重试')),
+    })
+  })
+}
+
+/** UTF-8 字节：小程序没有 TextEncoder，用 encodeURIComponent 的百分号编码展开 */
+export function encodeUtf8(text: string): Uint8Array {
+  const escaped = encodeURIComponent(text)
+  const bytes = new Uint8Array(escaped.length)
+  let length = 0
+  for (let i = 0; i < escaped.length; i++) {
+    const char = escaped[i]
+    if (char === '%') {
+      bytes[length++] = Number.parseInt(escaped.slice(i + 1, i + 3), 16)
+      i += 2
+    }
+    else {
+      bytes[length++] = char.charCodeAt(0)
+    }
+  }
+  return bytes.slice(0, length)
+}
+
+const CONTENT_TYPES: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  bmp: 'image/bmp',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+}
+
+export function imageContentType(name: string): string {
+  const extension = name.split('.').pop()?.toLowerCase() ?? ''
+  return CONTENT_TYPES[extension] ?? 'application/octet-stream'
+}
+
+/** 批量上传图片：校验数量与大小，返回与输入同序的 UploadResponse 列表 */
+export async function uploadImages(
+  files: { path: string, name: string, size: number, type?: string }[],
+  token: string,
+): Promise<UploadResponse[]> {
+  if (files.length === 0) {
+    return []
+  }
+  if (files.length > MAX_IMAGES) {
+    throw new ApiError(400, `一次最多上传 ${MAX_IMAGES} 张图片`)
+  }
+  for (const file of files) {
+    const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
+    if (!IMAGE_EXTENSIONS.includes(extension)) {
+      throw new ApiError(422, '图片仅支持 JPG / PNG / WEBP 等常见格式，请先转换')
+    }
+    if (file.size <= 0 || file.size > MAX_IMAGE_BYTES) {
+      throw new ApiError(422, `单张图片为空或超过 ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)}MB，请重新选择`)
+    }
+  }
+  const url = `${BASE_URL}/api/client/upload/images`
+  const header = bearerHeader(token)
+  const payload = files.map(file => ({ ...file, type: file.type || imageContentType(file.name) }))
+  if (typeof document !== 'undefined' && typeof fetch === 'function') {
+    return uploadImagesInBrowser(url, header, payload, token)
+  }
+  return uploadImagesInMp(url, header, payload, token)
+}
+
+/** 上传录音前的本地预检：格式与大小（时长上限由服务端按配置校验） */
+export function validateAudioFile(file: { name: string, size: number }): void {
+  const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
+  if (!AUDIO_EXTENSIONS.includes(extension)) {
+    throw new ApiError(422, '录音仅支持 MP3 / WAV / M4A 等常见格式，请先转换')
+  }
+  if (file.size <= 0 || file.size > MAX_AUDIO_BYTES) {
+    throw new ApiError(422, `录音为空或超过 ${Math.round(MAX_AUDIO_BYTES / 1024 / 1024)}MB，请重新选择`)
+  }
 }

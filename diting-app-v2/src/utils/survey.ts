@@ -1,100 +1,49 @@
+/**
+ * 提交前的弹框题目（新后端 /api/client/qc/analyze/popup-questions）。
+ * 题目 id 是字符串（P1/P2/...），选项 key 是 A/B/C；答案在提交质检时
+ * 通过 popupAnswers 原样带回，前端不写死任何选项。
+ */
+import type { PopupQuestionResponse } from '@/types/api'
+
 export interface SurveyOption {
   key: string
   label: string
-  answerId?: number
+  value?: string
 }
 
 export interface SurveyQuestion {
-  id: number
+  id: string
   title: string
   options: SurveyOption[]
 }
 
 /** 一题的作答：题目 id + 选项 key */
 export interface SurveyAnswer {
-  questionId: number
+  questionId: string
   option: string
-  answerId?: number
 }
 
 /** 页面内的选择状态：题目 id -> 选项 key */
-export type SurveyPicks = Record<number, string>
+export type SurveyPicks = Record<string, string>
 
-/** 提交给上传接口的一题作答 */
-export interface QuestionParam {
-  question_id: number
-  question_answer_id: number
-}
-
-/** `GET /question/list` 的单条记录 */
-export interface QuestionRecord {
-  question_id?: number | string
-  title?: string
-  content?: string
-  enable?: number | string
-}
-
-/** `GET /question_answer/list` 的单条记录 */
-export interface AnswerRecord {
-  question_answer_id?: number | string
-  question_id?: number | string
-  title?: string
-  content?: string
-  enable?: number | string
-}
-
-function isEnabled(value: unknown): boolean {
-  return value === undefined || value === null || value === '' || Number(value) === 1
-}
-
-function toId(value: unknown): number | null {
-  const id = Number(value)
-  return Number.isSafeInteger(id) && id > 0 ? id : null
-}
-
-const OPTION_KEYS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-
-/** 把题目标题与选项清单按 question_id 合成弹层用的题目结构；禁用或无效的记录直接跳过 */
-export function buildSurveyQuestions(questions: QuestionRecord[], answers: AnswerRecord[]): SurveyQuestion[] {
-  const optionsByQuestion = new Map<number, SurveyOption[]>()
-
-  for (const answer of answers ?? []) {
-    const questionId = toId(answer?.question_id)
-    const label = typeof answer?.content === 'string' ? answer.content.trim() : ''
-    if (questionId === null || !isEnabled(answer?.enable) || !label) {
-      continue
-    }
-    const options = optionsByQuestion.get(questionId) ?? []
-    const key = typeof answer.title === 'string' && answer.title.trim()
-      ? answer.title.trim()
-      : OPTION_KEYS[options.length] ?? String(options.length + 1)
-    if (options.some(option => option.key === key)) {
-      continue
-    }
-    const answerId = toId(answer.question_answer_id)
-    options.push(answerId === null ? { key, label } : { key, label, answerId })
-    optionsByQuestion.set(questionId, options)
+/** 后端弹框题目 -> 弹层展示结构；原样搬运，不筛选不排序（后端已按 seq 排好） */
+export function buildSurveyQuestions(items: PopupQuestionResponse[]): SurveyQuestion[] {
+  if (!Array.isArray(items)) {
+    return []
   }
-
-  const result: SurveyQuestion[] = []
-  const seen = new Set<number>()
-
-  for (const question of questions ?? []) {
-    const id = toId(question?.question_id)
-    if (id === null || seen.has(id) || !isEnabled(question?.enable)) {
-      continue
-    }
-    const title = (typeof question.content === 'string' ? question.content : '').trim()
-      || (typeof question.title === 'string' ? question.title.trim() : '')
-    const options = optionsByQuestion.get(id)
-    if (!title || !options || options.length === 0) {
-      continue
-    }
-    seen.add(id)
-    result.push({ id, title, options })
-  }
-
-  return result
+  return items
+    .filter(item => item && typeof item.id === 'string' && item.id
+      && typeof item.question === 'string' && item.question.trim()
+      && Array.isArray(item.options) && item.options.length > 0)
+    .map(item => ({
+      id: item.id,
+      title: item.question.trim(),
+      options: item.options
+        .filter(option => option && typeof option.key === 'string' && option.key
+          && typeof option.label === 'string')
+        .map(option => ({ key: option.key, label: option.label, value: option.value })),
+    }))
+    .filter(question => question.options.length > 0)
 }
 
 /** 已作答数量：用于「还差 N 题」与提交按钮可用性 */
@@ -114,30 +63,22 @@ export function toAnswerList(picks: SurveyPicks, questions: SurveyQuestion[]): S
     if (!option) {
       continue
     }
-    const hit = question.options.find(item => item.key === option)
-    answers.push(hit?.answerId === undefined
-      ? { questionId: question.id, option }
-      : { questionId: question.id, option, answerId: hit.answerId })
+    answers.push({ questionId: question.id, option })
   }
   return answers
 }
 
-/** 转成上传接口需要的 questions 参数：只带能从题目接口取到 answer_id 的已作答项 */
-export function toQuestionParams(
+/** 转成提交质检需要的 popupAnswers：{ "P1": "B", "P2": "A" }，只带已作答项 */
+export function toPopupAnswers(
   picks: SurveyPicks,
   questions: SurveyQuestion[],
-): QuestionParam[] {
-  const params: QuestionParam[] = []
+): Record<string, string> {
+  const result: Record<string, string> = {}
   for (const question of questions) {
     const option = picks[question.id]
-    if (!option) {
-      continue
+    if (option) {
+      result[question.id] = option
     }
-    const hit = question.options.find(item => item.key === option)
-    if (hit?.answerId === undefined) {
-      continue
-    }
-    params.push({ question_id: question.id, question_answer_id: hit.answerId })
   }
-  return params
+  return result
 }

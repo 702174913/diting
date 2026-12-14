@@ -106,22 +106,53 @@ export function createZip(entries: ZipEntry[]): Uint8Array {
     const data = entry.data
     const crc = crc32(data)
     const local = concat([
-      u32(0x04034B50), u16(20), u16(0x0800), u16(0), u16(dosTime), u16(dosDate),
-      u32(crc), u32(data.length), u32(data.length), u16(name.length), u16(0), name,
+      u32(0x04034B50),
+      u16(20),
+      u16(0x0800),
+      u16(0),
+      u16(dosTime),
+      u16(dosDate),
+      u32(crc),
+      u32(data.length),
+      u32(data.length),
+      u16(name.length),
+      u16(0),
+      name,
     ])
     files.push(local, data)
     central.push(concat([
-      u32(0x02014B50), u16(20), u16(20), u16(0x0800), u16(0), u16(dosTime), u16(dosDate),
-      u32(crc), u32(data.length), u32(data.length), u16(name.length), u16(0), u16(0),
-      u16(0), u16(0), u32(0), u32(offset), name,
+      u32(0x02014B50),
+      u16(20),
+      u16(20),
+      u16(0x0800),
+      u16(0),
+      u16(dosTime),
+      u16(dosDate),
+      u32(crc),
+      u32(data.length),
+      u32(data.length),
+      u16(name.length),
+      u16(0),
+      u16(0),
+      u16(0),
+      u16(0),
+      u32(0),
+      u32(offset),
+      name,
     ]))
     offset += local.length + data.length
     count++
   }
   const centralDir = concat(central)
   const end = concat([
-    u32(0x06054B50), u16(0), u16(0), u16(count), u16(count),
-    u32(centralDir.length), u32(offset), u16(0),
+    u32(0x06054B50),
+    u16(0),
+    u16(0),
+    u16(count),
+    u16(count),
+    u32(centralDir.length),
+    u32(offset),
+    u16(0),
   ])
   return concat([...files, centralDir, end])
 }

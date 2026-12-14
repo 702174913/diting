@@ -24,7 +24,9 @@ test('选择区包含文件预览和同意弹层，只发事件；父页保留�
     }
     else {
       assert.match(descriptor.template.content, /<UploadSelection[\s\S]*?@confirm="confirmUpload"/)
-      assert.match(script.content, /attempt = ref<UploadAttempt \| null>/)
+      // 新后端直传：上传与提交由 api/upload + api/qc 承担，父页不再保留旧上传会话
+      assert.doesNotMatch(script.content, /signUpload|completeUpload|newIdempotencyKey/)
+      assert.match(script.content, /submitAnalyze/)
     }
   }
 })

@@ -1,15 +1,11 @@
 /**
- * 任务状态（与后端 TaskStatus 一一对应，开发文档 §5.2）。
- * 旧值 PENDING/ONGOING 已由迁移脚本转换，前端不再出现这两者。
+ * 任务状态（新后端 qc_status：PENDING/TRANSCRIBING/WAITING_SPEAKER/COMPLETED/FAILED，
+ * 映射到前端展示口径；删除类状态本后端不提供，保留给列表过滤兼容）。
  */
 export type TaskStatus
-  = | 'UPLOADED'
-    | 'QUEUED'
-    | 'SUBMITTING'
+  = | 'QUEUED'
     | 'TRANSCRIBING'
-    | 'PARSING'
-    | 'WAITING_ROLE'
-    | 'ANALYZING'
+    | 'WAITING_SPEAKER'
     | 'COMPLETED'
     | 'FAILED'
     | 'INVALID'
@@ -24,9 +20,13 @@ export function isRunning(status: TaskStatus): boolean {
 }
 
 /**
- * 历史 WAITING_ROLE 由后台自动发布报告，和其他处理中状态一样继续轮询。
+ * 等待确认说话人是「需要用户动手」的暂停点：不再轮询空转，
+ * 详情页展示说话人确认卡；确认后任务继续，轮询重启。
  */
 export function needsPolling(status: TaskStatus): boolean {
+  if (status === 'WAITING_SPEAKER') {
+    return false
+  }
   return isRunning(status)
 }
 
@@ -37,19 +37,12 @@ export function isFailed(status: TaskStatus): boolean {
 /** 面向用户的状态文案（不暴露内部术语） */
 export function statusLabel(status: TaskStatus): string {
   switch (status) {
-    case 'UPLOADED':
     case 'QUEUED':
-      return '排队中'
-    case 'SUBMITTING':
-      return '正在提交'
+      return '识别中'
     case 'TRANSCRIBING':
       return '正在转写'
-    case 'PARSING':
-      return '正在整理文字'
-    case 'WAITING_ROLE':
-      return '正在生成报告'
-    case 'ANALYZING':
-      return '正在对照规范'
+    case 'WAITING_SPEAKER':
+      return '等待确认说话人'
     case 'COMPLETED':
       return '已完成'
     case 'FAILED':

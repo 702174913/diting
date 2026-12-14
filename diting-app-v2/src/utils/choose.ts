@@ -1,8 +1,11 @@
-/** 上传接口仅接受 MP3 音频 */
-export const AUDIO_EXTENSIONS = ['mp3']
+/** 上传接口支持的录音格式（/api/client/upload/audio） */
+export const AUDIO_EXTENSIONS = ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'amr', 'wma', 'opus']
 
-/** 单文件不超过 10MB；每个文件单独发起一次上传请求 */
-export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+/** 录音单文件最大 200MB（服务端 upload.audio.max-size 同口径） */
+export const MAX_AUDIO_BYTES = 200 * 1024 * 1024
+
+/** 兼容旧引用：旧上限是 10MB，录音新上限为 200MB，图片仍为 10MB */
+export const MAX_UPLOAD_BYTES = MAX_AUDIO_BYTES
 
 export interface ChosenFile {
   path: string
@@ -11,11 +14,6 @@ export interface ChosenFile {
   /** 本地解析得到的录音时长；图片不需要 */
   durationMs?: number
 }
-
-/**
- * 一次提交可混合：最多一段录音，加上最多 6 张图片。
- * 两类文件都走同一提交会话，由后端分类处理。
- */
 
 /** 选择后统一判定图片，页面逻辑与选择列表使用同一格式口径。 */
 export function isImage(file: Pick<ChosenFile, 'name'>): boolean {
@@ -79,10 +77,10 @@ export function chooseAudioFile(): Promise<ChosenFile> {
     return chooseBrowserFiles(AUDIO_EXTENSIONS.map(ext => `.${ext}`).join(','), false).then(([file]) => {
       const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
       if (!AUDIO_EXTENSIONS.includes(extension)) {
-        throw new Error('录音仅支持 MP3 格式，请先转换')
+        throw new Error('录音仅支持 MP3 / WAV / M4A 等常见格式，请先转换')
       }
-      if (!file.size || file.size > MAX_UPLOAD_BYTES) {
-        throw new Error(`录音为空或超过 ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)}MB，请重新选择`)
+      if (!file.size || file.size > MAX_AUDIO_BYTES) {
+        throw new Error(`录音为空或超过 ${Math.round(MAX_AUDIO_BYTES / 1024 / 1024)}MB，请重新选择`)
       }
       return { path: URL.createObjectURL(file), name: file.name, size: file.size }
     })
@@ -108,13 +106,14 @@ export function chooseAudioFile(): Promise<ChosenFile> {
         }
         const path = file.path
         const size = file.size ?? 0
-        if (size > MAX_UPLOAD_BYTES) {
-          reject(new Error(`文件超过 ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)}MB，请先压缩或剪裁`))
+        if (size > MAX_AUDIO_BYTES) {
+          reject(new Error(`录音超过 ${Math.round(MAX_AUDIO_BYTES / 1024 / 1024)}MB，请先压缩或剪裁`))
           return
         }
         const name = file.name || path.split('/').pop() || 'recording'
-        if (!/\.mp3$/i.test(name)) {
-          reject(new Error('录音仅支持 MP3 格式，请先转换'))
+        const extension = name.split('.').pop()?.toLowerCase() ?? ''
+        if (!AUDIO_EXTENSIONS.includes(extension)) {
+          reject(new Error('录音仅支持 MP3 / WAV / M4A 等常见格式，请先转换'))
           return
         }
         resolve({ path, name, size })
@@ -134,14 +133,14 @@ export function chooseAudioFile(): Promise<ChosenFile> {
   })
 }
 
-/** 上传接口只接受 JPG / PNG，不接受 JPEG、WEBP 等其他后缀 */
-export const IMAGE_EXTENSIONS = ['jpg', 'png']
+/** 上传接口支持的图片格式（/api/client/upload/images） */
+export const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'bmp', 'gif', 'webp', 'tif', 'tiff']
 
-/** 单张图片上限：官方文档写「二进制不超过 10MB」 */
+/** 单张图片上限 10MB */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
-/** 一次最多几张图片（与后端 max-images-per-task 一致） */
-export const MAX_IMAGES = 6
+/** 一次最多几张图片（与后端 images 接口一致，最多 9 张） */
+export const MAX_IMAGES = 9
 
 interface ChooseImageResult {
   tempFilePaths?: string[]
@@ -157,7 +156,7 @@ interface ChooseImageOptions {
 }
 
 /**
- * 选图片（最多 6 张）。
+ * 选图片（最多 9 张）。
  * H5 使用浏览器多选文件，小程序使用 chooseImage（平台压缩）。
  * HEIC 在客户端按扩展名预检，服务端仍会按文件头校验。
  */
@@ -171,10 +170,10 @@ export function chooseImages(max: number = MAX_IMAGES): Promise<ChosenFile[]> {
       for (const file of files) {
         const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
         if (!IMAGE_EXTENSIONS.includes(extension)) {
-          throw new Error('图片仅支持 JPG / PNG，请先转换')
+          throw new Error('图片仅支持 JPG / PNG / WEBP 等常见格式，请先转换')
         }
         if (!file.size || file.size > MAX_IMAGE_BYTES) {
-          throw new Error(`图片为空或超过 ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)}MB，请重新选择`)
+          throw new Error(`单张图片为空或超过 ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)}MB，请重新选择`)
         }
       }
       return files.map(file => ({ path: URL.createObjectURL(file), name: file.name, size: file.size }))
@@ -206,7 +205,7 @@ export function chooseImages(max: number = MAX_IMAGES): Promise<ChosenFile[]> {
           const name = path.split('/').pop() || 'photo.jpg'
           const extension = name.split('.').pop()?.toLowerCase() ?? ''
           if (!IMAGE_EXTENSIONS.includes(extension)) {
-            reject(new Error('图片仅支持 JPG / PNG，请先转换'))
+            reject(new Error('图片仅支持 JPG / PNG / WEBP 等常见格式，请先转换'))
             return
           }
           const size = (res.tempFiles ?? []).find(item => item.path === path)?.size ?? 0

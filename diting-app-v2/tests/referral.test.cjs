@@ -26,27 +26,27 @@ function loadReferral(storage = {}) {
   return { referral: exports, storage }
 }
 
-test('分享进入接住合法 user_id，脏参数不覆盖已有归因', () => {
+test('分享进入接住合法邀请码，脏参数不覆盖已有归因', () => {
   const { referral, storage } = loadReferral()
-  referral.captureParentUserId({ user_id: '42' })
-  assert.equal(storage.diting_parent_user_id, 42)
-  assert.equal(referral.getParentUserId(), 42)
+  referral.captureParentUserId({ invite: 'DW3PTC4V' })
+  assert.equal(storage.diting_invite_code, 'DW3PTC4V')
+  assert.equal(referral.getInviteCode(), 'DW3PTC4V')
 
-  referral.captureParentUserId({ user_id: 'abc' })
-  referral.captureParentUserId({ user_id: '0' })
+  referral.captureParentUserId({ invite: '非法!码' })
+  referral.captureParentUserId({ invite: 42 })
   referral.captureParentUserId({})
-  assert.equal(referral.getParentUserId(), 42)
+  assert.equal(referral.getInviteCode(), 'DW3PTC4V')
 
-  referral.clearParentUserId()
-  assert.equal(referral.getParentUserId(), null)
-  assert.equal(storage.diting_parent_user_id, undefined)
+  referral.clearInviteCode()
+  assert.equal(referral.getInviteCode(), null)
+  assert.equal(storage.diting_invite_code, undefined)
 })
 
-test('分享路径带上分享者 user_id，没有 user_id 时原样返回', () => {
+test('分享路径带上邀请码，没有邀请码时原样返回', () => {
   const { referral } = loadReferral()
-  assert.equal(referral.sharePath('/pages/home/index', 42), '/pages/home/index?user_id=42')
-  assert.equal(referral.sharePath('/pages/home/index?id=1', 42), '/pages/home/index?id=1&user_id=42')
-  assert.equal(referral.sharePath('/pages/home/index', null), '/pages/home/index')
+  assert.equal(referral.sharePath('/pages/home/index', 'VXDDKK25'), '/pages/home/index?invite=VXDDKK25')
+  assert.equal(referral.sharePath('/pages/home/index?id=1', 'VXDDKK25'), '/pages/home/index?id=1&invite=VXDDKK25')
+  assert.equal(referral.sharePath('/pages/home/index', ''), '/pages/home/index')
 })
 
 test('分享页在页面源码里直接注册 onShareAppMessage（小程序编译期按源码识别）', () => {

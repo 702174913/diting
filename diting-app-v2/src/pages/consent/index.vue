@@ -2,10 +2,10 @@
 /**
  * 冷启动授权页：每次重新启动小程序的第一屏。
  *
- * 协议清单与登录页同源（`/configure/list` 里名称命中协议关键词的条目），
- * 后台增删一份，这里跟着变，前端不写死数量；接口不可用时用同一份兜底清单。
+ * 协议清单来自公共接口 `GET /api/legal/{key}`，后端增删一份，这里跟着变，
+ * 前端不写死数量；接口不可用时用同一份兜底清单。
  *
- * 同意 → 已有登录态直接进首页；未登录则用微信 code 登录（与登录页同一接口）后再进首页。
+ * 同意 → 直接进首页；上传等动作会在入口处再要求登录（新后端为账号密码登录）。
  * 不同意 → 也能进首页浏览，但上传等入口会再引导回本页。
  */
 import { onLoad, onShareAppMessage } from '@dcloudio/uni-app'
@@ -13,18 +13,13 @@ import { ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
 import type { AgreementItem } from '@/api/agreement'
 import { fetchAgreements } from '@/api/agreement'
-import { loginByWechat } from '@/api/auth'
-import { useUserStore } from '@/stores/user'
 import { markAgreed, markDeclined } from '@/utils/consentGate'
-import { messageOf } from '@/utils/errors'
 import { captureParentUserId } from '@/utils/referral'
 import { useShareContent } from '@/utils/share'
 
-const userStore = useUserStore()
 const agreements = ref<AgreementItem[]>([])
 const loading = ref(true)
 const busy = ref(false)
-const errorText = ref('')
 
 onLoad(async (query) => {
   captureParentUserId(query)
@@ -53,48 +48,13 @@ function leave() {
   uni.switchTab({ url: '/pages/home/index' })
 }
 
-/**
- * 已登录（本地有 token）直接跳过；微信环境用 wx.login 的 code 走与登录页相同的接口。
- * 非微信端没有可用凭证，不阻断授权流程。
- */
-async function loginIfNeeded() {
-  if (userStore.token) {
-    return
-  }
-  // #ifdef MP-WEIXIN
-  const code = await new Promise<string>((resolve, reject) => {
-    uni.login({
-      provider: 'weixin',
-      success: res => (res.code ? resolve(res.code) : reject(new Error('未取得微信授权码'))),
-      fail: reject,
-    })
-  })
-  const seenVersions = agreements.value.reduce<Record<string, number>>((acc, item) => {
-    acc[item.key] = item.version
-    return acc
-  }, {})
-  const result = await loginByWechat(code, true, seenVersions)
-  userStore.setLogin(result.token)
-  userStore.userInfo = result.userInfo
-  // #endif
-}
-
 async function agree() {
   if (busy.value) {
     return
   }
   busy.value = true
-  errorText.value = ''
-  try {
-    await loginIfNeeded()
-  }
-  catch (error) {
-    errorText.value = messageOf(error)
-    busy.value = false
-    return
-  }
-  busy.value = false
   markAgreed()
+  busy.value = false
   leave()
 }
 
@@ -125,7 +85,7 @@ function decline() {
           <text class="art-no">{{ index + 1 }}</text>
           <view class="art-mid">
             <text class="art-title">{{ item.title }}</text>
-            <text class="art-ver">版本 V{{ item.version }}</text>
+            <text class="art-ver">{{ item.version ? `更新于 ${item.version.slice(0, 10)}` : '以接口下发的正文为准' }}</text>
           </view>
         </view>
         <text class="art-open" role="button" tabindex="0" @click="openAgreement(item.key)">查看</text>
@@ -144,10 +104,9 @@ function decline() {
         :disabled="loading || agreements.length === 0 || busy"
         @click="agree"
       >
-        <text v-if="busy">正在登录…</text>
+        <text v-if="busy">处理中…</text>
         <text v-else>同意以上 {{ agreements.length }} 份条款</text>
       </button>
-      <text v-if="errorText" class="gate-error" role="alert">{{ errorText }}</text>
       <button class="btn btn-soft btn-block gate-decline" :disabled="busy" @click="decline">
         不同意，先看看
       </button>

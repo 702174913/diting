@@ -38,8 +38,8 @@ const caption = computed(() => {
   if (props.status === 'FAILED' || props.status === 'INVALID') {
     return '这段没听成'
   }
-  if (props.status === 'QUEUED' || props.status === 'UPLOADED') {
-    return '排队中，马上开始'
+  if (props.status === 'QUEUED') {
+    return '识别中，马上开始'
   }
   return '正在一句一句听'
 })

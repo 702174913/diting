@@ -11,8 +11,12 @@ export function messageOf(error: unknown): string {
       return '网络不稳定，请检查网络后重试'
     }
     switch (error.symbol) {
+      case 'POINTS_SHORT':
+        return error.message || '积分不足，签到或邀请好友可得积分'
+      case 'LINK_EXPIRED':
+        return '下载链接已过期，请重新发起'
       case 'QUOTA_EXCEEDED':
-        return '今天的免费份数用完了，明天再来或把录音合并成一段'
+        return '今日上传次数用完了，明天再来'
       case 'AUDIO_EXPIRED':
         return '原始录音已过保留期，请重新上传'
       case 'NOT_CONFIGURED':

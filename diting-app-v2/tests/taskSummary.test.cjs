@@ -28,9 +28,9 @@ test('列表使用违规总数，零命中句的通话级问题也不能显示�
   assert.equal(view.variant, 'warn')
   assert.match(view.text, /2 项/)
 })
-test('无发布报告不是无违规；历史待确认态自动生成报告', () => {
+test('无发布报告不是无违规；等待确认说话人给出明确指引', () => {
   assert.equal(taskSummary({ status: 'COMPLETED' }).text, '尚无已发布报告')
-  assert.equal(taskSummary({ status: 'WAITING_ROLE' }).text, '正在生成报告')
+  assert.equal(taskSummary({ status: 'WAITING_SPEAKER' }).text, '等待确认说话人')
   assert.equal(taskSummary({ status: 'COMPLETED', reportPublished: true }).text, '本轮规则未检出问题')
 })
 test('失败或处理中的任务不展示无问题结论', () => {
@@ -39,11 +39,9 @@ test('失败或处理中的任务不展示无问题结论', () => {
   }
 })
 test('处理中按最新阶段展示文案，不再统一为「正在处理」', () => {
-  assert.equal(taskSummary({ status: 'QUEUED' }).text, '排队中')
+  assert.equal(taskSummary({ status: 'QUEUED' }).text, '识别中')
   assert.equal(taskSummary({ status: 'TRANSCRIBING' }).text, '正在转写')
-  assert.equal(taskSummary({ status: 'PARSING' }).text, '正在整理文字')
-  assert.equal(taskSummary({ status: 'WAITING_ROLE' }).text, '正在生成报告')
-  assert.equal(taskSummary({ status: 'ANALYZING' }).text, '正在对照规范')
+  assert.equal(taskSummary({ status: 'WAITING_SPEAKER' }).text, '等待确认说话人')
 })
 test('实际卡片绑定新摘要并可编译', () => {
   const filename = path.join(__dirname, '../src/components/RecordCard.vue')

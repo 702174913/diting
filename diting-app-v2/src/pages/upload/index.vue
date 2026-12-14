@@ -4,27 +4,23 @@
  * 定稿要求把「交出去会发生什么」讲在前面：三步说明 + 四条录音承诺，
  * 再给一个唯一的主行动按钮。
  *
- * 本页只负责「交出去」：提交成功若拿到新记录 ID 就直接进 pages/report/detail 看进度，
- * 拿不到 ID 才回 pages/history/index；进度、结果与失败重传都由详情页讲，这里不再内联第二份进度。
+ * 本页只负责「交出去」：弹框题目（后端下发）→ 同意条款 → 上传 → 提交质检，
+ * 提交成功直接进 pages/report/detail 看进度。
  */
 import { onHide, onShareAppMessage } from '@dcloudio/uni-app'
 import { computed, onUnmounted, ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
 import UploadSelection from '@/components/UploadSelection.vue'
-import type { UploadSign } from '@/api/upload'
 import {
-  completeUpload,
-  fetchQuota,
-  refreshUpload,
-  signUpload,
-  submitTask,
-  uploadRaw,
+  uploadAudio,
+  uploadImages,
+  validateAudioFile,
 } from '@/api/upload'
+import { submitAnalyze } from '@/api/qc'
 import { ApiError } from '@/api/request'
 import { fetchSurveyQuestions } from '@/api/question'
 import { readAudioDurationMs } from '@/utils/audioDuration'
 import { messageOf } from '@/utils/errors'
-import { newIdempotencyKey } from '@/utils/idempotency'
 import { useUserStore } from '@/stores/user'
 import type { ChosenFile } from '@/utils/choose'
 import { MAX_IMAGES, chooseAudioFile, chooseImages, isImage, releaseChosenFile } from '@/utils/choose'
@@ -34,8 +30,9 @@ import { requireH5Login } from '@/utils/h5Auth'
 import { DEMO_MODE } from '@/utils/demo'
 import { hasFullAccess } from '@/utils/consentGate'
 import type { SurveyPicks, SurveyQuestion } from '@/utils/survey'
-import { toAnswerList, toQuestionParams } from '@/utils/survey'
+import { toAnswerList, toPopupAnswers } from '@/utils/survey'
 import { useShareContent } from '@/utils/share'
+import { fetchPoints } from '@/api/points'
 
 const userStore = useUserStore()
 
@@ -43,86 +40,19 @@ const userStore = useUserStore()
 onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
 // #endif
 
+/** 服务端录音最长时长（upload.audio.max-duration-seconds，默认 600 秒） */
+const MAX_AUDIO_SECONDS = 600
+
 const sheetVisible = ref(false)
 /**
- * 本次要提交的文件：录音最多一段，图片最多 6 张，两者可以一起交。
+ * 本次要提交的文件：录音最多一段，图片最多 9 张，两者可以一起交。
  * 数组里录音恒在最前，其余按下标即图片在记录里的顺序。
  */
 const pendingFiles = ref<ChosenFile[]>([])
-interface UploadAttempt {
-  key: string
-  ownerId: number
-  submitted: boolean
-  uploads: { sign: UploadSign, uploaded: boolean, verified: boolean }[]
-  declaredDuration?: number
-}
-/** 同一批文件的逻辑提交凭证；网络错误不销毁，收到提交成功响应才清空。 */
-const attempt = ref<UploadAttempt | null>(null)
 const busy = ref(false)
 /** 上传阶段文案：拿不到百分比时只显示状态，不造进度条 */
 const uploadStage = ref('')
 const uploadPercent = ref<number | null>(null)
-/** 剩余份数：0 时不允许提交，直接给出去处 */
-const remaining = ref<number | null>(null)
-const maxSeconds = ref<number | null>(null)
-
-/**
- * 预签名失效时刷新同一上传会话，只重试一次，避免重复提交。
- * 服务端 complete 后冻结 refresh（防 TOCTOU 覆盖）：这里只在「还没传过字节」
- * 的 PUT 阶段重试；刷新被拒（409）说明会话已校验，直接抛给上层提示重传。
- */
-async function putWithRefresh(sign: UploadSign, filePath: string, token: string) {
-  const onProgress = (percent: number | null) => {
-    uploadPercent.value = percent
-  }
-  try {
-    await uploadRaw(sign, filePath, onProgress)
-  }
-  catch (error) {
-    if (!(error instanceof Error) || !/HTTP (?:401|403)\b/.test(error.message)) {
-      throw error
-    }
-    // 刷新只对「尚未校验」的会话有效；已校验/已消费会 409，由上层转为重传提示
-    const renewed = await refreshUpload(sign.uploadId, token)
-    await uploadRaw(renewed, filePath, onProgress)
-  }
-}
-
-/**
- * 提交前的问卷：先问卷、再同意、最后才真正上传。
- * 题目来自 question/list 与 question_answer/list；加载失败时不打开问卷，无法继续下一步。
- */
-const surveyVisible = ref(false)
-const surveyAnswers = ref<SurveyPicks>({})
-const surveyQuestions = ref<SurveyQuestion[]>([])
-
-async function openSurvey() {
-  if (pendingFiles.value.length === 0 || !ensureConsent()) {
-    return
-  }
-  try {
-    surveyQuestions.value = await fetchSurveyQuestions()
-    surveyVisible.value = true
-  }
-  catch {
-    uni.showToast({ title: '题目加载失败，请稍后重试', icon: 'none' })
-  }
-}
-
-function pickAnswer(questionId: number, option: string) {
-  surveyAnswers.value = { ...surveyAnswers.value, [questionId]: option }
-}
-
-/**
- * 问卷提交后才进入同意弹层；取消同意不丢已选答案，回来还能看到。
- *
- * TODO(后端格式待定)：答案当前只留在页面状态里（surveyAnswers），
- * 真正的提交位置在 confirmUpload；接口定下来后在这里或那里把它随任务一起带上。
- */
-function submitSurvey() {
-  surveyVisible.value = false
-  sheetVisible.value = true
-}
 
 /**
  * 冷启动授权门禁：没同意条款时，选文件与提交都先引导去授权页。
@@ -152,20 +82,16 @@ const pendingSummary = computed(() => {
   return parts.join('，')
 })
 
+/** 纯图片任务时，OCR 文本默认按客服说话；这里允许提交前改成客户 */
+const speaker = ref<'agent' | 'customer'>('agent')
+
 /** 录音恒在最前，图片保持原有顺序；两类同批提交，互不覆盖。 */
 function composePending(audio: ChosenFile | null, images: ChosenFile[]): ChosenFile[] {
   return audio ? [audio, ...images] : [...images]
 }
 
 function canChangeFiles() {
-  if (busy.value) {
-    return false
-  }
-  if (attempt.value?.submitted) {
-    uni.showToast({ title: '上次提交结果未确认，请先查看记录列表', icon: 'none' })
-    return false
-  }
-  return true
+  return !busy.value
 }
 
 /** 选录音：替换已选的那一段，已选图片照旧带上，两类可以一起交 */
@@ -174,13 +100,11 @@ async function chooseFile() {
     return
   }
   // #ifndef H5
-  // 演示模式跳过微信登录：只为了能走到问卷与同意弹层，不会真的提交
+  // 演示模式跳过登录：只为了能走到问卷与同意弹层，不会真的提交
   if (!DEMO_MODE) {
     const signed = await userStore.ensureLogin()
     if (!signed) {
-      if (!userStore.consentRequired) {
-        uni.showToast({ title: '微信登录暂不可用，请稍后重试', icon: 'none' })
-      }
+      uni.showToast({ title: '请先登录后再上传', icon: 'none' })
       return
     }
   }
@@ -191,7 +115,8 @@ async function chooseFile() {
   try {
     file = await chooseAudioFile()
     uploadStage.value = '正在检查录音时长…'
-    if (!(await precheckQuota(true)) || !(await checkAudioLimit(file))) {
+    validateAudioFile(file)
+    if (!(await checkAudioLimit(file))) {
       releaseChosenFile(file)
       return
     }
@@ -199,7 +124,6 @@ async function chooseFile() {
       releaseChosenFile(audioSelected.value)
     }
     pendingFiles.value = composePending(file, imageSelected.value)
-    attempt.value = null
   }
   catch (error) {
     if (file) {
@@ -215,7 +139,7 @@ async function chooseFile() {
   }
 }
 
-/** 选图片：最多 6 张，可多选；与已选图片合并（重复路径只留一份），已选录音照旧保留 */
+/** 选图片：最多 9 张，可多选；与已选图片合并（重复路径只留一份），已选录音照旧保留 */
 async function chooseImageFiles() {
   if (!canChangeFiles() || !ensureConsent() || (!DEMO_MODE && !requireH5Login(userStore.token, 'upload'))) {
     return
@@ -224,9 +148,7 @@ async function chooseImageFiles() {
   if (!DEMO_MODE) {
     const signed = await userStore.ensureLogin()
     if (!signed) {
-      if (!userStore.consentRequired) {
-        uni.showToast({ title: '微信登录暂不可用，请稍后重试', icon: 'none' })
-      }
+      uni.showToast({ title: '请先登录后再上传', icon: 'none' })
       return
     }
   }
@@ -236,11 +158,6 @@ async function chooseImageFiles() {
     uni.showToast({ title: `一次最多 ${MAX_IMAGES} 张图片`, icon: 'none' })
     return
   }
-  // #ifndef H5
-  if (!(await precheckQuota())) {
-    return
-  }
-  // #endif
   try {
     const files = await chooseImages(slots)
     const merged = [...imageSelected.value]
@@ -253,7 +170,6 @@ async function chooseImageFiles() {
       }
     }
     pendingFiles.value = composePending(audioSelected.value, merged)
-    attempt.value = null
   }
   catch (error) {
     if (error instanceof Error && error.message !== '已取消选择' && error.message) {
@@ -262,38 +178,7 @@ async function chooseImageFiles() {
   }
 }
 
-/** 音频必须拿到服务端当前上限；图片沿用原额度预检的容错口径。 */
-async function precheckQuota(requireAudioLimit = false) {
-  if (DEMO_MODE) {
-    // 演示模式不问后端：给一个保守上限，让时长校验仍然生效
-    remaining.value = null
-    maxSeconds.value = 300
-    return true
-  }
-  try {
-    const quota = await fetchQuota(userStore.token)
-    remaining.value = quota.remaining
-    maxSeconds.value = quota.maxRecordingSeconds
-    if (quota.remaining <= 0) {
-      uni.showToast({ title: '今天的免费份数用完了，明天再来', icon: 'none' })
-      return false
-    }
-    if (requireAudioLimit && (!Number.isFinite(quota.maxRecordingSeconds) || quota.maxRecordingSeconds <= 0)) {
-      throw new Error('无效的录音时长上限')
-    }
-  }
-  catch {
-    if (requireAudioLimit) {
-      maxSeconds.value = null
-      uni.showToast({ title: '暂时无法获取录音时长上限，请稍后重试', icon: 'none' })
-      return false
-    }
-    // 图片预检失败不阻塞（服务端仍会校验）
-  }
-  return true
-}
-
-/** 选完文件以及正式签发前各检查一次；未知时长一律拒绝，不上传 OSS。 */
+/** 录音本地预检：未知时长拒绝（上传前还要过服务端时长校验，避免白传一次） */
 async function checkAudioLimit(file: ChosenFile) {
   try {
     const duration = file.durationMs ?? await readAudioDurationMs(file)
@@ -301,11 +186,8 @@ async function checkAudioLimit(file: ChosenFile) {
       throw new Error('无法读取录音时长，请换一个受支持的录音文件后重试')
     }
     file.durationMs = duration
-    if (maxSeconds.value === null) {
-      return false
-    }
-    if (duration > maxSeconds.value * 1000) {
-      uni.showToast({ title: `录音超过 ${maxSeconds.value} 秒上限，请换一段`, icon: 'none' })
+    if (duration > MAX_AUDIO_SECONDS * 1000) {
+      uni.showToast({ title: `录音超过 ${MAX_AUDIO_SECONDS} 秒上限，请换一段`, icon: 'none' })
       return false
     }
     return true
@@ -320,7 +202,6 @@ function removeFile(path: string) {
   if (!canChangeFiles()) {
     return
   }
-  attempt.value = null
   const file = pendingFiles.value.find(item => item.path === path)
   if (file) {
     releaseChosenFile(file)
@@ -328,19 +209,45 @@ function removeFile(path: string) {
   pendingFiles.value = pendingFiles.value.filter(file => file.path !== path)
 }
 
-async function confirmUpload() {
-  const files = pendingFiles.value
-  // 连点守卫：没有它，两次「同意并上传」会登记两个任务、扣两份额度
-  if (files.length === 0 || busy.value) {
+/**
+ * 提交前的弹框题目：先问卷、再同意、最后才真正上传。
+ * 题目来自 popup-questions 接口，前端不写死选项；加载失败时不打开问卷。
+ */
+const surveyVisible = ref(false)
+const surveyAnswers = ref<SurveyPicks>({})
+const surveyQuestions = ref<SurveyQuestion[]>([])
+
+async function openSurvey() {
+  if (pendingFiles.value.length === 0 || !ensureConsent()) {
     return
   }
-  if (attempt.value?.submitted) {
-    uni.showToast({ title: '提交结果未确认，请先到记录列表查看，避免重复提交', icon: 'none' })
-    files.forEach(releaseChosenFile)
-    pendingFiles.value = []
-    attempt.value = null
-    sheetVisible.value = false
-    uni.switchTab({ url: '/pages/history/index' })
+  busy.value = true
+  try {
+    surveyQuestions.value = await fetchSurveyQuestions(userStore.token)
+    surveyVisible.value = true
+  }
+  catch {
+    uni.showToast({ title: '题目加载失败，请稍后重试', icon: 'none' })
+  }
+  finally {
+    busy.value = false
+  }
+}
+
+function pickAnswer(questionId: string, option: string) {
+  surveyAnswers.value = { ...surveyAnswers.value, [questionId]: option }
+}
+
+/** 问卷提交后才进入同意弹层；取消同意不丢已选答案，回来还能看到。 */
+function submitSurvey() {
+  surveyVisible.value = false
+  sheetVisible.value = true
+}
+
+async function confirmUpload() {
+  const files = pendingFiles.value
+  // 连点守卫：没有它，两次「同意并上传」会登记两个任务、扣两份积分
+  if (files.length === 0 || busy.value) {
     return
   }
   if (!ensureConsent()) {
@@ -348,9 +255,9 @@ async function confirmUpload() {
     return
   }
   if (DEMO_MODE) {
-    // 演示模式不提交：问卷答案只打到控制台，避免造出一条「看起来成功」的假任务
+    // 演示模式不提交：答案只打到控制台，避免造出一条「看起来成功」的假任务
     sheetVisible.value = false
-    console.info('[demo] 问卷答案', toAnswerList(surveyAnswers.value, surveyQuestions.value))
+    console.warn('[demo] 弹框答案', toAnswerList(surveyAnswers.value, surveyQuestions.value))
     uni.showToast({
       title: `演示模式：已收集 ${toAnswerList(surveyAnswers.value, surveyQuestions.value).length}/${surveyQuestions.value.length} 题，未提交`,
       icon: 'none',
@@ -364,108 +271,95 @@ async function confirmUpload() {
   busy.value = true
   if (!(await userStore.ensureLogin())) {
     busy.value = false
-    if (!userStore.consentRequired) {
-      uni.showToast({ title: '登录失败，请稍后重试', icon: 'none' })
-    }
+    uni.showToast({ title: '请先登录后再上传', icon: 'none' })
     return
   }
   const token = userStore.token
-  try {
-    if (!userStore.userInfo) {
-      await userStore.loadUserInfo()
-    }
-  }
-  catch (error) {
-    busy.value = false
-    uni.showToast({ title: messageOf(error), icon: 'none' })
-    return
-  }
-  const ownerId = userStore.userInfo?.id
-  if (!ownerId || (attempt.value && attempt.value.ownerId !== ownerId)) {
-    busy.value = false
-    uni.showToast({ title: '请使用原账号确认本次上传结果', icon: 'none' })
-    return
-  }
-  // 正式提交前再检查一次当前配置。
-  if (!attempt.value?.submitted && !(await precheckQuota(!!audioSelected.value))) {
-    sheetVisible.value = false
-    busy.value = false
-    return
-  }
-  if (!attempt.value?.submitted
-    && audioSelected.value && !(await checkAudioLimit(audioSelected.value))) {
-    sheetVisible.value = false
-    busy.value = false
-    return
-  }
-  if (!attempt.value) {
-    attempt.value = { key: newIdempotencyKey('upload'), ownerId, submitted: false, uploads: [] }
-  }
-  const currentAttempt = attempt.value
   sheetVisible.value = false
   uploadPercent.value = null
   try {
-    // 逐个上传并确认已取得返回文件名；任一失败不登记半个任务。
-    if (currentAttempt.declaredDuration === undefined && audioSelected.value?.durationMs) {
-      currentAttempt.declaredDuration = Math.ceil(audioSelected.value.durationMs / 1000)
+    // 积分预检：按概览下发的费率估算本次要扣的积分，不够就不白传
+    if (!await precheckPoints(files, token)) {
+      busy.value = false
+      return
     }
-    const uploadIds: number[] = []
-    let index = 0
-    for (const file of files) {
-      index++
-      uploadStage.value = files.length > 1
-        ? `准备上传 ${index}/${files.length}…`
-        : '准备上传…'
-      let entry = currentAttempt.uploads[index - 1]
-      if (!entry) {
-        entry = { sign: await signUpload(file.name, file.size, token), uploaded: false, verified: false }
-        currentAttempt.uploads[index - 1] = entry
-      }
-      if (!entry.uploaded) {
-        uploadStage.value = files.length > 1 ? `上传中 ${index}/${files.length}…` : '上传中…'
-        await putWithRefresh(entry.sign, file.path, token)
-        entry.uploaded = true
-      }
-      if (!entry.verified) {
-        uploadStage.value = files.length > 1 ? `校验中 ${index}/${files.length}…` : '校验中…'
-        const done = await completeUpload(entry.sign.uploadId, token)
-        entry.verified = true
-        if (!isImage(file) && typeof done.durationMs === 'number' && done.durationMs > 0) {
-          currentAttempt.declaredDuration = Math.ceil(done.durationMs / 1000)
-        }
-      }
-      uploadIds.push(entry.sign.uploadId)
+    const audio = audioSelected.value
+    const images = imageSelected.value
+    // 正式提交前再核一次录音时长：选完文件后本地状态可能已过期，别白传一次
+    if (audio && !(await checkAudioLimit(audio))) {
+      return
+    }
+    let audioUploadId: number | undefined
+    const imageUploadIds: number[] = []
+    const uploadedNames: string[] = []
+    if (audio) {
+      uploadStage.value = '上传录音…'
+      const response = await uploadAudio(audio, token, (percent) => {
+        uploadPercent.value = percent
+      })
+      audioUploadId = response.id
+      uploadedNames.push(audio.name)
+    }
+    if (images.length > 0) {
+      uploadStage.value = '上传图片…'
+      const responses = await uploadImages(images, token)
+      responses.forEach((response) => {
+        imageUploadIds.push(response.id)
+      })
+      images.forEach((file) => {
+        uploadedNames.push(file.name)
+      })
+    }
+    if (!audioUploadId && imageUploadIds.length === 0) {
+      throw new ApiError(400, '没有可提交的文件，请重新上传')
     }
     uploadStage.value = '登记中…'
-    currentAttempt.submitted = true
-    const id = await submitTask(
-      uploadIds,
-      currentAttempt.declaredDuration,
-      token,
-      currentAttempt.key,
-      toQuestionParams(surveyAnswers.value, surveyQuestions.value),
-    )
+    const task = await submitAnalyze({
+      audioUploadId,
+      imageUploadIds,
+      // 纯图片任务才需要说明 OCR 文本的说话人；有录音时后端忽略该参数
+      speaker: audio ? undefined : speaker.value,
+      popupAnswers: toPopupAnswers(surveyAnswers.value, surveyQuestions.value),
+    }, token)
     uploadStage.value = ''
     sheetVisible.value = false
     files.forEach(releaseChosenFile)
     pendingFiles.value = []
-    attempt.value = null
     surveyAnswers.value = {}
-    // add 现在返回新记录 ID：直接进详情页看进度；拿不到 ID 才回记录列表，不猜测最新一条。
-    // 小延迟是为了让 toast 在真机上先显示出来；跳转失败就留在本页，记录可在「记录」里找到。
     uni.showToast({ title: '上传成功', icon: 'success', duration: 1500 })
-    scheduleOpenResult(id)
+    scheduleOpenResult(task?.id ?? null)
   }
   catch (e) {
-    if (e instanceof ApiError && e.code !== 0 && e.code < 500 && attempt.value) {
-      attempt.value.submitted = false
-    }
     uploadStage.value = ''
     uni.showToast({ title: messageOf(e), icon: 'none' })
   }
   finally {
     busy.value = false
   }
+}
+
+/** 积分预检：费率取不到或为 0 时放行（费用由服务端最终裁定） */
+async function precheckPoints(files: ChosenFile[], token: string): Promise<boolean> {
+  try {
+    const points = await fetchPoints(token)
+    const audio = audioSelected.value
+    const imageCount = files.filter(isImage).length
+    let cost = 0
+    if (audio) {
+      const durationSec = audio.durationMs ? Math.ceil(audio.durationMs / 1000) : 0
+      const minutes = Math.ceil(durationSec / 60)
+      cost += Math.max(points.qcMinCharge ?? 0, minutes * (points.qcCostPerMinute ?? 0))
+    }
+    cost += imageCount * (points.ocrCostPerImage ?? 0)
+    if (cost > 0 && (points.balance ?? 0) < cost) {
+      uni.showToast({ title: `本次需要 ${cost} 积分，当前可用 ${points.balance}，签到可得 ${points.checkinReward} 分`, icon: 'none', duration: 3000 })
+      return false
+    }
+  }
+  catch {
+    // 概览拉不到时交给服务端在提交时校验（积分不足返回 400）
+  }
+  return true
 }
 
 /** 待跳转的定时器：这段等待里页面可能已被切走，不能把人弹到另一页去 */
@@ -526,6 +420,30 @@ onUnmounted(() => {
       @cancel="sheetVisible = false"
     />
 
+    <view v-if="!audioSelected && imageSelected.length > 0" class="speaker-pick">
+      <text class="speaker-t">这批图片里的文字是谁说的？</text>
+      <view class="speaker-opts">
+        <view
+          class="speaker-opt"
+          :class="{ 'speaker-opt-on': speaker === 'agent' }"
+          role="button"
+          tabindex="0"
+          @click="speaker = 'agent'"
+        >
+          <text>客服</text>
+        </view>
+        <view
+          class="speaker-opt"
+          :class="{ 'speaker-opt-on': speaker === 'customer' }"
+          role="button"
+          tabindex="0"
+          @click="speaker = 'customer'"
+        >
+          <text>客户</text>
+        </view>
+      </view>
+    </view>
+
     <SurveySheet
       :visible="surveyVisible"
       :answers="surveyAnswers"
@@ -537,7 +455,7 @@ onUnmounted(() => {
 
     <view class="tip">
       <image class="tip-ic" :src="shieldSage" mode="widthFix" />
-      <text class="tip-p">可在记录里发起删除；访问先撤销，原件清理完成以作业状态为准。</text>
+      <text class="tip-p">质检按积分计费；签到与邀请好友都能攒积分。</text>
     </view>
 
     <text class="note">
@@ -557,5 +475,46 @@ onUnmounted(() => {
 
 .greet-tight {
   padding-bottom: 6px;
+}
+
+.speaker-pick {
+  margin: 0 20px 14px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md, 10px);
+}
+
+.speaker-t {
+  display: block;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.speaker-opts {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.speaker-opt {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fdfbf8;
+}
+
+.speaker-opt-on {
+  background: var(--warm-soft);
+  border-color: var(--warm);
+}
+
+.speaker-opt-on text {
+  color: #b05526;
+  font-weight: 600;
 }
 </style>

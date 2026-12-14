@@ -12,7 +12,8 @@ const plain = value => JSON.parse(JSON.stringify(value))
 function client(options = {}) {
   let token = 'test-token'
   let unauthorized = 0
-  let uploadResponse = { code: 200, data: 'server.mp3', msg: null }
+  let uploadResponse = { code: 0, message: 'ok', data: { id: 1, kind: 'AUDIO' } }
+  let requestResponse = { code: 0, message: 'ok', data: null }
   const calls = []
   const uploads = []
   const storage = options.storage ?? {}
@@ -27,7 +28,8 @@ function client(options = {}) {
     },
     request(request) {
       calls.push(request)
-      Promise.resolve().then(() => options.respond?.(request) ?? { code: 200, data: null, msg: null })
+      Promise.resolve()
+        .then(() => (options.respond?.(request) ?? requestResponse))
         .then(data => request.success({ statusCode: options.httpStatus ?? 200, data }))
         .catch(error => request.fail({ errMsg: error.message }))
     },
@@ -46,9 +48,11 @@ function client(options = {}) {
     if (name === '@/utils/authToken') {
       return { getToken: () => token, clearToken: () => { token = '' } }
     }
-    const file = name.startsWith('@/')
+    const file = name.startsWith('@/') && !name.endsWith('.vue')
       ? path.resolve(__dirname, '../src', `${name.slice(2)}.ts`)
-      : path.resolve(path.dirname(parent), `${name}.ts`)
+      : name.startsWith('@/') && name.endsWith('.vue')
+        ? path.resolve(__dirname, '../src', name.slice(2))
+        : path.resolve(path.dirname(parent), `${name}.ts`)
     if (modules.has(file))
       return modules.get(file)
     const exports = {}
@@ -58,7 +62,7 @@ function client(options = {}) {
       module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
     } }).outputText
     vm.runInNewContext(code, {
-      exports, require: name => load(name, file), uni, ...options.globals,
+      exports, require: name2 => load(name2, file), uni, ...options.globals,
     }, { filename: file })
     return exports
   }
@@ -68,410 +72,428 @@ function client(options = {}) {
     load, calls, uploads, request, storage,
     setToken: value => { token = value },
     setUpload: data => { uploadResponse = data },
+    setRespond: data => { requestResponse = data },
     get token() { return token },
     get unauthorized() { return unauthorized },
   }
 }
 
-function task(overrides = {}) {
+/* ---------- 请求层 ---------- */
+
+test('登录为 JSON 请求且不带 Bearer，其他请求用 Authorization 头并禁用跨域 cookie', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: { token: 'jwt', tokenType: 'Bearer', expiresIn: 7200, user: { id: 2, username: 'zhangsan', nickname: '张三', pointsBalance: 5, inviteCode: 'VXDDKK25' } } }) })
+  const result = await c.load('@/api/auth').loginByPassword('zhangsan', '123456')
+  assert.equal(c.calls[0].url, 'http://127.0.0.1:8080/api/client/auth/login')
+  assert.equal(c.calls[0].method, 'POST')
+  assert.deepEqual(plain(c.calls[0].data), { username: 'zhangsan', password: '123456' })
+  assert.equal(c.calls[0].header.Authorization, undefined)
+  assert.equal(result.token, 'jwt')
+  assert.equal(result.userInfo.pointsBalance, 5)
+  assert.equal(result.userInfo.inviteCode, 'VXDDKK25')
+
+  await c.request.request({ url: '/api/client/user/me' })
+  assert.equal(c.calls[1].url, 'http://127.0.0.1:8080/api/client/user/me')
+  assert.equal(c.calls[1].header.Authorization, 'Bearer test-token')
+  assert.equal(c.calls[1].withCredentials, false)
+})
+
+test('注册带邀请码并在成功后清除归因', async () => {
+  const c = client({
+    storage: { diting_invite_code: 'DW3PTC4V' },
+    respond: request => request.url.includes('/register')
+      ? { code: 0, message: 'ok', data: { id: 9, username: 'user001', nickname: '新用户', pointsBalance: 10, inviteCode: 'AB12CD34' } }
+      : { code: 0, message: 'ok', data: { token: 'jwt', tokenType: 'Bearer', expiresIn: 7200, user: { id: 9, username: 'user001', nickname: '新用户', pointsBalance: 10, inviteCode: 'AB12CD34' } } },
+  })
+  const result = await c.load('@/api/auth').registerAccount('user001', '123456', true, {})
+  const register = c.calls[0]
+  assert.equal(register.url, 'http://127.0.0.1:8080/api/client/auth/register')
+  assert.equal(register.method, 'POST')
+  // nickname 未填不占位；JSON 序列化后不带该字段
+  assert.deepEqual(plain(register.data), { username: 'user001', password: '123456', inviteCode: 'DW3PTC4V' })
+  assert.equal(c.calls[1].url, 'http://127.0.0.1:8080/api/client/auth/login')
+  assert.equal(result.isNewUser, true)
+  assert.equal(c.storage.diting_invite_code, undefined)
+})
+
+test('HTTP 401 清理登录态；旧身份的迟到 401 不清新身份', async () => {
+  const c = client({ respond: () => ({ code: 401, message: '未登录或 token 过期', data: null }), httpStatus: 401 })
+  await assert.rejects(c.request.request({ url: '/api/client/user/me' }), error => error.code === 401)
+  assert.equal(c.unauthorized, 1)
+  assert.equal(c.token, '')
+
+  c.setToken('new-token')
+  await assert.rejects(c.request.request({ url: '/api/client/user/me', token: 'old-token' }))
+  assert.equal(c.token, 'new-token')
+  await assert.rejects(c.request.request({ url: '/api/client/user/me' }))
+  assert.equal(c.token, '')
+  assert.equal(c.unauthorized, 2)
+})
+
+test('积分不足的 400 与重复签到的 409 都给出原始 message', async () => {
+  const c = client({ respond: () => ({ code: 400, message: '积分不足，本次下载需要 5 积分，当前可用 2 积分', data: null }), httpStatus: 400 })
+  await assert.rejects(c.request.request({ url: '/api/client/qc/analyze', method: 'POST', data: {} }), error => error.code === 400 && /积分不足/.test(error.message))
+  const c2 = client({ respond: () => ({ code: 409, message: '今日已签到', data: null }), httpStatus: 409 })
+  await assert.rejects(c2.request.request({ url: '/api/client/points/checkin', method: 'POST' }), error => error.symbol === 'CONFLICT')
+})
+
+/* ---------- 质检记录 ---------- */
+
+function summary(overrides = {}) {
   return {
-    audio_translation_id: 12, user_id: 1, status: 7, task_status: 'COMPLETED',
-    task_id: 'cloud-task', audio_duration: 12, createtime: '2026-10-17T12:00:00',
-    handle_result: null, match_result: null, picture_handle_results: null, picture_match_results: null,
+    id: 12, status: 'COMPLETED', stage: '已完成', speakerCount: 2,
+    violationCount: 3, errorMessage: null,
+    createdAt: '2026-12-06T06:38:20.992655Z', updatedAt: '2026-12-10T10:49:00.82407Z',
     ...overrides,
   }
 }
 
-async function upload(c, name, returned = `stored-${name}`) {
-  const api = c.load('@/api/upload')
-  c.setUpload({ code: 200, data: returned, msg: null })
-  const sign = await api.signUpload(name, 100, c.token)
-  await api.uploadRaw(sign, `memory/${name}`)
-  await api.completeUpload(sign.uploadId, c.token)
-  return sign.uploadId
+function detail(overrides = {}) {
+  return {
+    id: 12,
+    status: 'COMPLETED',
+    stage: '已完成',
+    speaker: 'agent',
+    transcript: '全文',
+    ocrText: '',
+    speakers: [
+      { speakerId: '1', sampleText: '我是客服', summary: '', segmentCount: 2 },
+      { speakerId: '2', sampleText: '我是客户', summary: '', segmentCount: 2 },
+    ],
+    transcriptSegments: [
+      { speakerId: '1', text: '您好，我是XX委托的' },
+      { speakerId: '2', text: '知道了' },
+    ],
+    needsSpeakerMapping: false,
+    speakerMapping: { '1': 'agent', '2': 'customer' },
+    qcResult: {
+      violations: [{
+        code: 'A05', name: '未表明机构', count: 1, layer: 'anchor',
+        evidence: '您好', evidenceList: ['您好'], score: 0.95, primary: true,
+        segments: [0], status: 'violation', source: null, confidence: 0.9,
+      }],
+      allHits: [], counts: { A05: 1 }, segments: 2,
+    },
+    popupAnswers: { P1: 'A' },
+    popupResult: { answers: { P1: 'A' }, decisions: [], violationCount: 1, escalateCount: 0 },
+    errorMessage: null,
+    createdAt: '2026-12-06T06:38:20.992655Z',
+    updatedAt: '2026-12-06T06:41:00.000000Z',
+    ...overrides,
+  }
 }
 
-test('登录使用表单且不附带旧 token，其他请求使用参数 token 并禁用跨域 cookie', async () => {
-  const c = client({ respond: () => ({ code: 200, data: 'jwt', msg: null }) })
-  await c.load('@/api/auth').loginByPassword('用户名', 'a+b&c')
-  assert.equal(c.calls[0].url, 'http://localhost:8081/user/login')
-  assert.equal(new URLSearchParams(c.calls[0].data).get('password'), 'a+b&c')
-  await c.request.request({ url: '/user/get' })
-  assert.match(c.calls[1].url, /\?token=test-token$/)
-  assert.equal(c.calls[1].withCredentials, false)
-  assert.equal(c.calls[1].header.Authorization, undefined)
-})
-
-test('微信 code 登录与账号密码共用表单 /user/login，不带旧 token 和账号密码', async () => {
-  const c = client({ respond: () => ({ code: 200, data: 'wx-jwt', msg: null }) })
-  const result = await c.load('@/api/auth').loginByWechat('wx-code', true, { a: 1 })
-  assert.equal(c.calls.length, 1)
-  assert.equal(c.calls[0].url, 'http://localhost:8081/user/login')
-  assert.equal(c.calls[0].method, 'POST')
-  const body = new URLSearchParams(c.calls[0].data)
-  assert.equal(body.get('code'), 'wx-code')
-  assert.equal(body.get('username'), null)
-  assert.equal(body.get('password'), null)
-  assert.equal(result.token, 'wx-jwt')
-  assert.equal(result.userInfo.hasWechat, true)
-})
-
-test('分享归因：登录表单带 parent_user_id，成功后清除', async () => {
-  const c = client({
-    storage: { diting_parent_user_id: 42 },
-    respond: () => ({ code: 200, data: 'jwt', msg: null }),
-  })
-  await c.load('@/api/auth').loginByPassword('u', 'p')
-  assert.equal(new URLSearchParams(c.calls[0].data).get('parent_user_id'), '42')
-  assert.equal(c.storage.diting_parent_user_id, undefined)
-
-  // 没有归因时不发送空参数
-  const plain = client({ respond: () => ({ code: 200, data: 'jwt', msg: null }) })
-  await plain.load('@/api/auth').loginByWechat('wx-code')
-  assert.equal(new URLSearchParams(plain.calls[0].data).has('parent_user_id'), false)
-})
-
-test('列表页码转换为从 0 起，固定每页 20 条', async () => {
-  const c = client({ respond: () => ({ code: 200, data: Array.from({ length: 20 }, () => task()), msg: null }) })
+test('列表页码转换为从 0 起，size 上限 50；摘要映射到卡片结构', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: { items: [summary(), summary({ id: 5, status: 'WAITING_SPEAKER', violationCount: 0 }), summary({ id: 6, status: 'PENDING' }), summary({ id: 7, status: 'FAILED' })], total: 41, page: 1, size: 20 } }) })
   const result = await c.load('@/api/record').fetchTaskList(c.token, 2)
   assert.equal(c.calls.length, 1)
-  assert.match(c.calls[0].url, /\/audio_translation\/list\?token=/)
-  assert.equal(c.calls[0].data.page, 1)
+  assert.equal(c.calls[0].url, 'http://127.0.0.1:8080/api/client/qc/analyze?page=1&size=20')
+  assert.equal(c.calls[0].header.Authorization, 'Bearer test-token')
   assert.equal(result.pageSize, 20)
   assert.equal(result.total, 41)
-  assert.equal(result.items[0].id, 12)
+  assert.equal(result.items[0].status, 'COMPLETED')
+  assert.equal(result.items[0].violationCount, 3)
+  assert.equal(result.items[0].reportPublished, true)
+  assert.equal(result.items[1].status, 'WAITING_SPEAKER')
+  assert.equal(result.items[1].reportPublished, false)
+  assert.equal(result.items[2].status, 'QUEUED')
+  assert.equal(result.items[3].status, 'FAILED')
 })
 
-test('详情每次使用 audio_translation_id 直接查询，转写完成不等于全流程完成', async () => {
-  let status = 3
-  const c = client({ respond: () => ({ code: 200, data: task({ status }), msg: null }) })
-  const api = c.load('@/api/record')
-  assert.equal((await api.fetchTaskStatus(12, c.token)).status, 'PARSING')
-  status = 5
-  assert.equal((await api.fetchTaskStatus(12, c.token)).status, 'ANALYZING')
-  status = 7
-  assert.equal((await api.fetchTaskStatus(12, c.token)).status, 'COMPLETED')
-  status = 9
-  assert.equal((await api.fetchTaskStatus(12, c.token)).status, 'FAILED')
-  status = 0
-  assert.equal((await api.fetchTaskStatus(12, c.token)).status, 'QUEUED')
-  for (const call of c.calls) {
-    assert.match(call.url, /\/audio_translation\/get\?token=/)
-    assert.equal(call.data.audio_translation_id, 12)
-  }
-})
-
-test('详情页并发拉报告/状态/原件只触发一次详情请求', async () => {
-  const c = client({ respond: request => (request.url.includes('/configure/list')
-    ? { code: 200, data: [], msg: null }
-    : { code: 200, data: task(), msg: null }) })
+test('详情每次用 /{id} 直接查询；并发拉报告/状态/原件只触发一次详情请求', async () => {
+  const c = client({ respond: request => request.url.endsWith('/media')
+    ? { code: 0, message: 'ok', data: [{ id: 2, kind: 'AUDIO', originalName: '通话.m4a', url: 'https://oss/x.m4a', contentType: 'audio/m4a', size: 9 }] }
+    : { code: 0, message: 'ok', data: detail() } })
   const api = c.load('@/api/record')
   await Promise.all([
     api.fetchReport(12, c.token),
     api.fetchTaskStatus(12, c.token),
     api.fetchAssets(12, c.token),
   ])
-  const gets = c.calls.filter(call => call.url.includes('/audio_translation/get'))
-  assert.equal(gets.length, 1)
+  assert.equal(c.calls.filter(call => call.url.endsWith('/12')).length, 1)
   await api.fetchTaskStatus(12, c.token)
-  assert.equal(c.calls.filter(call => call.url.includes('/audio_translation/get')).length, 2)
+  assert.equal(c.calls.filter(call => call.url.endsWith('/12')).length, 2)
 })
 
-test('不存在或不属于当前用户的详情返回可识别的 404', async () => {
-  const c = client()
-  await assert.rejects(c.load('@/api/record').fetchReport(12, c.token), error => error.code === 404)
-})
-
-test('音频和图片结果解析 JSON，保留原始规则 ID 与关键词，高亮重复及重叠命中', async () => {
-  const c = client({ respond: () => ({ code: 200, data: task({
-    match_result: JSON.stringify([{ speaker: 'agent-A', content: '您好您好<script>', model_ids: [3, 5], hit_texts: ['您好', '好您'] }]),
-    picture_match_results: JSON.stringify([{ speaker: '1', content: '图片文字', model_ids: [9], hit_texts: ['图片'] }]),
-  }), msg: null }) })
+test('详情映射：转写分段成句子，违规证据在原文里点亮，角色来自 speakerMapping', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: detail() }) })
   const report = await c.load('@/api/record').fetchReport(12, c.token)
   assert.equal(report.status, 'PUBLISHED')
-  assert.equal(report.flaggedCount, 2)
+  assert.equal(report.sentenceCount, 2)
+  assert.equal(report.flaggedCount, 1)
+  assert.equal(report.violationCount, 1)
   assert.equal(report.riskScore, null)
-  assert.equal(report.sentences[0].text, '您好您好<script>')
-  assert.equal(report.sentences[0].speaker, 'agent-A')
-  assert.equal(report.sentences[0].hasTiming, false)
-  assert.deepEqual(plain(report.sentences[0].modelIds), [3, 5])
-  assert.deepEqual(plain(report.sentences[0].hitTexts), ['您好', '好您'])
-  assert.deepEqual(plain(report.sentences[0].highlights), [{ sentenceId: 1, start: 0, end: 4 }])
-  assert.equal(report.sentences[1].sourceKind, 'IMAGE')
-  assert.equal(report.sentences[1].sourceAssetId, null)
+  assert.equal(report.sentences[0].text, '您好，我是XX委托的')
+  assert.equal(report.sentences[0].speakerId, 1)
+  assert.equal(report.sentences[0].role, 'AGENT')
+  assert.equal(report.sentences[1].role, 'CUSTOMER')
+  assert.deepEqual(plain(report.sentences[0].highlights), [{ sentenceId: 1, start: 0, end: 2 }])
+  assert.equal(report.sentences[1].highlights.length, 0)
+  assert.equal(report.matches[0].rules[0].serialNumber, 'A05')
+  assert.equal(report.matches[0].rules[0].violationName, '未表明机构')
+  assert.equal(report.rolesConfirmed, true)
+  assert.deepEqual(plain(report.speakerMapping), [{ speakerId: 1, role: 'AGENT' }, { speakerId: 2, role: 'CUSTOMER' }])
 })
 
-test('新接口的 audio_* 字段归一化后照常生成报告', async () => {
-  const c = client({ respond: () => ({ code: 200, data: task({
-    audio_task_id: 'new-cloud-task',
-    audio_task_status: 'COMPLETED',
-    audio_handle_result: JSON.stringify([
-      { speaker: '1', content: '第一句', model_ids: [], models: [], hit_texts: [] },
-      { speaker: '2', content: '第二句', model_ids: [], models: [], hit_texts: [] },
-    ]),
-    audio_match_result: JSON.stringify([
-      { speaker: '2', content: '第二句', model_ids: [7], models: [], hit_texts: ['第二'] },
-    ]),
-    audio_translation_result: 'null',
-  }), msg: null }) })
-  const report = await c.load('@/api/record').fetchReport(12, c.token)
-  assert.equal(report.taskId, 'new-cloud-task')
-  assert.equal(report.sentences.length, 2)
-  assert.equal(report.sentences[1].text, '第二句')
-  assert.deepEqual(plain(report.sentences[1].modelIds), [7])
-  assert.equal(report.flaggedCount, 1)
-})
-
-test('命中句解析 models 并展示规则与法条，重复 model_id 去重', async () => {
-  const model = (id, serial, type, name, provisions) => ({ model_id: id, serial_number: serial, violation_type: type, violation_name: name, legalProvisions: provisions })
-  const c = client({ respond: () => ({ code: 200, data: task({
-    handle_result: JSON.stringify([
-      { speaker: '1', content: '王先生是吧', models: [], model_ids: [], hit_texts: [] },
-      { speaker: '2', content: '我再想想办法', models: [], model_ids: [], hit_texts: [] },
-    ]),
-    match_result: JSON.stringify([
-      { speaker: '1', content: '王先生是吧', model_ids: [100, 100, 99], models: [
-        model(100, 'D28', '机构管理', '发现不宜催收账户未按流程处置', [{ legal_provision_id: 63, name: '消费者权益保护法', which: '第五十五条', content: '经营者...' }]),
-        model(100, 'D28', '机构管理', '发现不宜催收账户未按流程处置', [{ legal_provision_id: 63, name: '消费者权益保护法', which: '第五十五条', content: '经营者...' }]),
-        model(99, 'D27', '激进催收', '肢体冲突或突发情况瞒报', [{ legal_provision_id: 45, name: '三类银行合作通知', which: '合作机构管理', content: '' }]),
-      ], hit_texts: ['王先生'] },
-      { speaker: '2', content: '我再想想办法', model_ids: [], models: [], hit_texts: [] },
-    ]),
-  }), msg: null }) })
-  const report = await c.load('@/api/record').fetchReport(12, c.token)
-  assert.equal(report.flaggedCount, 1)
-  const rules = report.sentences[0].rules
-  assert.equal(rules.length, 2)
-  assert.deepEqual(plain(rules.map(rule => rule.modelId)), [100, 99])
-  assert.equal(rules[0].violationName, '发现不宜催收账户未按流程处置')
-  assert.equal(rules[0].provisions[0].which, '第五十五条')
-  assert.equal(report.sentences[1].rules.length, 0)
-})
-
-test('空值、非法 JSON、错误数组元素不使报告崩溃，整理原文可作为回退', async () => {
-  const c = client({ respond: () => ({ code: 200, data: task({
-    status: 5, match_result: '{bad', picture_match_results: 'null',
-    handle_result: JSON.stringify([null, 42, { content: '原文', speaker: 0, model_ids: 'x', hit_texts: ['原', '', 42] }]),
-  }), msg: null }) })
+test('等待确认说话人：needsSpeakerMapping 透传，未完成质检不发布', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: detail({
+    status: 'WAITING_SPEAKER', needsSpeakerMapping: true, speakerMapping: {}, qcResult: null, popupResult: null,
+  }) }) })
   const report = await c.load('@/api/record').fetchReport(12, c.token)
   assert.equal(report.status, 'ANALYZING')
-  assert.equal(report.reportVersionId, null)
-  assert.equal(report.sentences.length, 1)
-  assert.deepEqual(plain(report.sentences[0].hitTexts), ['原'])
-  assert.equal(report.sentences[0].speaker, '0')
+  assert.equal(report.needsSpeakerMapping, true)
+  assert.equal(report.rolesConfirmed, false)
+  assert.equal(report.speakers.length, 2)
+  assert.equal(report.speakers[0].sampleText, '我是客服')
 })
 
-test('handle_result 缺失时从 translation_result 的段落 Words 拼出转写原文', async () => {
-  const c = client({ respond: () => ({ code: 200, data: task({
-    status: 5,
-    handle_result: null,
-    translation_result: JSON.stringify({ Transcription: { Paragraphs: [
-      { SpeakerId: 7, Words: [{ Text: '您' }, { Text: '好' }] },
-      { SpeakerId: '2', Words: [{ Text: '你好' }] },
-      { SpeakerId: 3, Words: [] },
-    ] } }),
-  }), msg: null }) })
+test('弹框结论补充冲突/存疑口径，不重复违规列表', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: detail({
+    popupResult: {
+      answers: { P1: 'A' },
+      decisions: [
+        { code: 'A05', ruleName: '未表明机构', status: 'violation', statusCn: '违规成立', basis: '弹框答案与录音一致', evidence: ['您好'], sources: ['录音', '弹框'], escalate: false, popupId: 'P1', popupAnswer: 'A' },
+        { code: 'A06', ruleName: '态度类', status: 'conflict', statusCn: '相互冲突', basis: '录音与弹框答案冲突', evidence: [], sources: ['弹框'], escalate: true, popupId: 'P2', popupAnswer: 'B' },
+      ],
+      violationCount: 1,
+      escalateCount: 1,
+    },
+  }) }) })
   const report = await c.load('@/api/record').fetchReport(12, c.token)
-  assert.equal(report.sentences.length, 2)
-  assert.equal(report.sentences[0].text, '您好')
-  assert.equal(report.sentences[0].speaker, '7')
-  assert.equal(report.sentences[1].speaker, '2')
+  assert.equal(report.matches.length, 2)
+  assert.equal(report.matches[1].label, '弹框确认')
+  assert.equal(report.matches[1].rules[0].serialNumber, 'A06')
+  assert.equal(report.matches[1].content, '录音与弹框答案冲突')
 })
 
-test('match_result 只含命中项时按原文合并，不丢失未命中的完整对话', async () => {
-  const c = client({ respond: () => ({ code: 200, data: task({
-    status: 7,
-    handle_result: JSON.stringify([
-      { speaker: '1', content: '第一句' },
-      { speaker: '2', content: '第二句' },
-      { speaker: '1', content: '第三句' },
-    ]),
-    match_result: JSON.stringify([
-      { speaker: '2', content: '第二句', model_ids: [4], hit_texts: ['第二'] },
-    ]),
-  }), msg: null }) })
+test('纯图片任务：OCR 全文作为单句展示，来源为 IMAGE', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: detail({
+    transcriptSegments: [], ocrText: '欠款两万元，请尽快还款', speaker: 'customer', qcResult: null,
+  }) }) })
   const report = await c.load('@/api/record').fetchReport(12, c.token)
-  assert.equal(report.sentences.length, 3)
-  assert.deepEqual(plain(report.sentences[0].modelIds), [])
-  assert.deepEqual(plain(report.sentences[1].modelIds), [4])
-  assert.equal(report.sentences[1].text, '第二句')
-  assert.equal(report.flaggedCount, 1)
+  assert.equal(report.status, 'ANALYZING')
+  assert.equal(report.sentenceCount, 1)
+  assert.equal(report.sentences[0].sourceKind, 'IMAGE')
+  assert.equal(report.sentences[0].text, '欠款两万元，请尽快还款')
+  assert.equal(report.sentences[0].role, 'CUSTOMER')
 })
 
-test('完整对话与匹配结果等长时按下标合并命中信息', async () => {
-  const c = client({ respond: () => ({ code: 200, data: task({
-    status: 7,
-    handle_result: JSON.stringify([
-      { speaker: '1', content: '甲乙' },
-      { speaker: '2', content: '甲乙' },
-    ]),
-    match_result: JSON.stringify([
-      { speaker: '1', content: '甲乙', model_ids: [], hit_texts: [] },
-      { speaker: '2', content: '甲乙', model_ids: [9], hit_texts: ['乙'] },
-    ]),
-  }), msg: null }) })
-  const report = await c.load('@/api/record').fetchReport(12, c.token)
-  assert.equal(report.sentences.length, 2)
-  assert.deepEqual(plain(report.sentences[0].modelIds), [])
-  assert.deepEqual(plain(report.sentences[1].modelIds), [9])
-  assert.equal(report.flaggedCount, 1)
+test('media 接口映射为原件资产，含 OSS 短链', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: [
+    { id: 2, kind: 'AUDIO', originalName: '通话.m4a', url: 'https://oss/x.m4a?sig=1', contentType: 'audio/x-m4a', size: 2934308 },
+    { id: 3, kind: 'IMAGE', originalName: '截图.png', url: 'https://oss/y.png?sig=1', contentType: 'image/png', size: 1200 },
+  ] }) })
+  const assets = await c.load('@/api/record').fetchAssets(12, c.token)
+  assert.equal(assets.length, 2)
+  assert.equal(assets[0].kind, 'AUDIO')
+  assert.equal(assets[0].filename, '通话.m4a')
+  assert.equal(assets[0].url, 'https://oss/x.m4a?sig=1')
+  assert.equal(assets[0].sizeBytes, 2934308)
+  assert.equal(assets[1].sequence, 2)
 })
 
-test('单音频提交填对源文件名与返回名，未返回 ID 时为 null', async () => {
+/* ---------- 上传与提交 ---------- */
+
+test('录音走 /upload/audio 的 multipart file 字段并带 Bearer 头', async () => {
   const c = client()
-  const api = c.load('@/api/upload')
-  const id = await upload(c, '原录音.mp3', '20261017.mp3')
-  assert.equal(
-    await api.submitTask([id], 12.2, c.token, 'key', [{ question_id: 1, question_answer_id: 2 }]),
-    null,
-  )
+  c.setUpload({ code: 0, message: 'ok', data: { id: 7, kind: 'AUDIO', durationSeconds: 125, objectKey: 'client/audio/x.mp3', url: 'https://oss/x.mp3', size: 100, contentType: 'audio/mpeg', originalName: '原录音.mp3' } })
+  const response = await c.load('@/api/upload').uploadAudio({ path: 'memory/原录音.mp3', name: '原录音.mp3' }, c.token)
+  assert.equal(c.uploads.length, 1)
+  assert.equal(c.uploads[0].name, 'file')
+  assert.equal(c.uploads[0].filePath, 'memory/原录音.mp3')
+  assert.equal(c.uploads[0].url, 'http://127.0.0.1:8080/api/client/upload/audio')
+  assert.equal(c.uploads[0].header.Authorization, 'Bearer test-token')
+  assert.equal(response.id, 7)
+  assert.equal(response.durationSeconds, 125)
+})
+
+test('图片批量一次请求，多个 files 字段、按输入顺序返回 ID', async () => {
+  const c = client({ readFile: options => options.success({ data: new Uint8Array([1, 2, 3]).buffer }) })
+  c.setRespond({ code: 0, message: 'ok', data: [{ id: 21, kind: 'IMAGE' }, { id: 22, kind: 'IMAGE' }] })
+  const responses = await c.load('@/api/upload').uploadImages([
+    { path: 'tmp/1.png', name: '1.png', size: 3 },
+    { path: 'tmp/2.jpg', name: '2.jpg', size: 3 },
+  ], c.token)
   assert.equal(c.calls.length, 1)
   const call = c.calls[0]
-  assert.match(call.url, /\/audio_translation\/add\?token=/)
-  const body = new URLSearchParams(call.data)
-  assert.equal(body.get('audio_name'), '原录音.mp3')
-  assert.equal(body.get('audio'), '20261017.mp3')
-  assert.equal(body.get('audio_duration'), '13')
-  assert.equal(body.get('pictures'), '')
-  assert.equal(body.get('picture_names'), '')
-  assert.equal(body.get('questions'), '[{"question_id":1,"question_answer_id":2}]')
-  assert.equal(c.uploads[0].name, 'file')
-  assert.match(c.uploads[0].url, /upload_file\?token=/)
+  assert.equal(call.url, 'http://127.0.0.1:8080/api/client/upload/images')
+  assert.equal(call.method, 'POST')
+  assert.match(call.header['Content-Type'], /^multipart\/form-data; boundary=diting/)
+  assert.equal(call.header.Authorization, 'Bearer test-token')
+  // data 在 vm 沙箱里创建，跨 realm 的 instanceof 不可靠，用内部类型标记断言
+  assert.equal(Object.prototype.toString.call(call.data), '[object ArrayBuffer]')
+  const body = Buffer.from(call.data).toString('latin1')
+  assert.equal(body.match(/name="files"/g).length, 2)
+  assert.match(body, /filename="1\.png"/)
+  assert.match(body, /Content-Type: image\/png/)
+  assert.match(body, /filename="2\.jpg"/)
+  assert.match(body, /Content-Type: image\/jpeg/)
+  assert.deepEqual(responses.map(item => item.id), [21, 22])
 })
 
-test('add 返回任务 ID：数字、数字字符串与对象形态都能取出新记录 ID', async () => {
-  for (const data of [42, '42', { audio_translation_id: 42 }, { id: 42 }]) {
-    const c = client({ respond: () => ({ code: 200, data, msg: null }) })
-    const api = c.load('@/api/upload')
-    const id = await upload(c, '原录音.mp3', '20261017.mp3')
-    assert.equal(await api.submitTask([id], 1, c.token), 42)
-  }
-})
-
-test('六张图片按原顺序提交，音频字段为空', async () => {
-  const c = client()
-  const ids = []
-  for (let i = 1; i <= 6; i++)
-    ids.push(await upload(c, `${i}.png`, `server${i}.png`))
-  await c.load('@/api/upload').submitTask(ids, undefined, c.token)
-  const body = new URLSearchParams(c.calls[0].data)
-  assert.equal(body.get('picture_names'), '1.png,2.png,3.png,4.png,5.png,6.png')
-  assert.equal(body.get('pictures'), 'server1.png,server2.png,server3.png,server4.png,server5.png,server6.png')
-  assert.equal(body.get('audio'), '')
-  assert.equal(body.get('audio_name'), '')
-  assert.equal(body.get('audio_duration'), '0')
-})
-
-test('允许音频与图片混合提交，仍禁止多音频、七张图及空文件', async () => {
-  const c = client()
+test('图片批量校验：超过 9 张、不支持格式与超大文件都被本地拦截，不发请求', async () => {
+  const c = client({ readFile: options => options.success({ data: new Uint8Array(1).buffer }) })
   const api = c.load('@/api/upload')
-  const audio = await upload(c, 'a.mp3')
-  const second = await upload(c, 'b.mp3')
-  const images = []
-  for (let i = 0; i < 7; i++)
-    images.push(await upload(c, `${i}.jpg`))
-  for (const ids of [[], [audio, second], images])
-    await assert.rejects(api.submitTask(ids, 1, c.token))
+  const nine = Array.from({ length: 9 }, (_, i) => ({ path: `tmp/${i}.png`, name: `${i}.png`, size: 10 }))
+  const ten = [...nine, { path: 'tmp/x.png', name: 'x.png', size: 10 }]
+  await assert.rejects(api.uploadImages(ten, c.token))
+  await assert.rejects(api.uploadImages([{ path: 'tmp/a.heic', name: 'a.heic', size: 10 }], c.token))
+  await assert.rejects(api.uploadImages([{ path: 'tmp/a.png', name: 'a.png', size: 0 }], c.token))
+  await assert.rejects(api.uploadImages([{ path: 'tmp/a.png', name: 'a.png', size: 10 * 1024 * 1024 + 1 }], c.token))
   assert.equal(c.calls.length, 0)
-
-  // 一段录音与图片可以同批提交，字段各归各位
-  await api.submitTask([audio, images[0], images[1]], 5, c.token)
-  const body = new URLSearchParams(c.calls[0].data)
-  assert.equal(body.get('audio'), 'stored-a.mp3')
-  assert.equal(body.get('audio_name'), 'a.mp3')
-  assert.equal(body.get('audio_duration'), '5')
-  assert.equal(body.get('pictures'), 'stored-0.jpg,stored-1.jpg')
-  assert.equal(body.get('picture_names'), '0.jpg,1.jpg')
+  // 校验通过的 9 张走一次批量请求（微信端手工 multipart）
+  await api.uploadImages(nine, c.token)
+  assert.equal(c.calls.length, 1)
 })
 
-test('上传端限制 MP3/JPG/PNG 和单文件 10MB，拒绝空文件', async () => {
+test('录音本地预检：新后端格式放行 WAV/M4A，大小上限 200MB', async () => {
   const c = client()
   const api = c.load('@/api/upload')
-  for (const name of ['a.wav', 'a.jpeg', 'a.webp'])
-    await assert.rejects(api.signUpload(name, 1, c.token))
-  await assert.rejects(api.signUpload('a.mp3', 0, c.token))
-  await assert.rejects(api.signUpload('a.mp3', 10 * 1024 * 1024 + 1, c.token))
-  await api.signUpload('a.mp3', 10 * 1024 * 1024, c.token)
+  api.validateAudioFile({ name: 'a.wav', size: 1024 })
+  api.validateAudioFile({ name: 'b.m4a', size: 1024 })
+  await assert.rejects(Promise.resolve().then(() => api.validateAudioFile({ name: 'a.txt', size: 1024 })))
+  await assert.rejects(Promise.resolve().then(() => api.validateAudioFile({ name: 'a.mp3', size: 0 })))
+  await assert.rejects(Promise.resolve().then(() => api.validateAudioFile({ name: 'a.mp3', size: 200 * 1024 * 1024 + 1 })))
+  assert.equal(c.calls.length, 0)
 })
 
-test('普通请求和文件上传 code=202 均清理登录态，旧身份的迟到响应不清新身份', async () => {
-  const c = client({ respond: () => ({ code: 202, data: null, msg: 'Token过期' }) })
-  await assert.rejects(c.request.request({ url: '/user/get' }), error => error.code === 202)
+test('提交质检：audioUploadId / imageUploadIds / popupAnswers 各归各位；纯图片才带 speaker', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: detail({ id: 33 }) }) })
+  const api = c.load('@/api/qc')
+  const task = await api.submitAnalyze({
+    audioUploadId: 7,
+    imageUploadIds: [21, 22],
+    popupAnswers: { P1: 'B', P2: 'A' },
+  }, c.token)
+  const call = c.calls[0]
+  assert.equal(call.url, 'http://127.0.0.1:8080/api/client/qc/analyze')
+  assert.equal(call.method, 'POST')
+  assert.deepEqual(plain(call.data), { audioUploadId: 7, imageUploadIds: [21, 22], popupAnswers: { P1: 'B', P2: 'A' } })
+  assert.equal(task.id, 33)
+
+  const imageOnly = client({ respond: () => ({ code: 0, message: 'ok', data: null }) })
+  await imageOnly.load('@/api/qc').submitAnalyze({ imageUploadIds: [1], speaker: 'customer' }, imageOnly.token)
+  assert.deepEqual(plain(imageOnly.calls[0].data), { imageUploadIds: [1], speaker: 'customer' })
+})
+
+test('确认说话人：PUT speaker-mapping 提交每个说话人的角色', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: detail() }) })
+  await c.load('@/api/qc').confirmSpeakerMapping(12, { '1': 'agent', '2': 'customer' }, c.token)
+  const call = c.calls[0]
+  assert.equal(call.url, 'http://127.0.0.1:8080/api/client/qc/analyze/12/speaker-mapping')
+  assert.equal(call.method, 'PUT')
+  assert.deepEqual(plain(call.data), { speakerMapping: { '1': 'agent', '2': 'customer' } })
+})
+
+test('弹框题目来自 popup-questions 接口，答案原样带回', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: [
+    { id: 'P1', seq: 1, question: '客户是否明确表示拒绝还款？', options: [{ key: 'A', label: '是', value: 'yes' }, { key: 'B', label: '否', value: 'no' }], relatedCodes: ['A01'] },
+  ] }) })
+  const survey = c.load('@/utils/survey')
+  const questions = await c.load('@/api/question').fetchSurveyQuestions(c.token)
+  assert.equal(c.calls[0].url, 'http://127.0.0.1:8080/api/client/qc/analyze/popup-questions')
+  assert.equal(questions[0].id, 'P1')
+  assert.deepEqual(plain(survey.toPopupAnswers({ P1: 'B' }, questions)), { P1: 'B' })
+  assert.deepEqual(plain(survey.buildSurveyQuestions([])), [])
+})
+
+/* ---------- PDF 报告短链 ---------- */
+
+test('report-token：purpose 走查询串，downloadUrl 拼上基址成完整地址', async () => {
+  const requested = []
+  const c = client({ globals: {
+    document: {},
+    fetch: async (url, init) => {
+      requested.push({ url, init })
+      // report-token 是 JSON 接口；随后按短链地址拉取 PDF 字节流
+      if (String(url).includes('/report-token')) {
+        return new Response(JSON.stringify({
+          code: 0,
+          message: 'ok',
+          data: { fileName: '【递听】DT-20261206-000002.pdf', viewUrl: '/api/client/qc/report/T/v.pdf', downloadUrl: '/api/client/qc/report/T/d.pdf?download=1' },
+        }), { headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('%PDF-1.4 test', { headers: { 'content-type': 'application/pdf' } })
+    },
+  } })
+  const api = c.load('@/api/record')
+  const view = await c.load('@/api/qc').createReportToken(2, 'view', c.token)
+  assert.equal(requested[0].url, 'http://127.0.0.1:8080/api/client/qc/analyze/2/report-token?purpose=view')
+  assert.equal(requested[0].init.method, 'POST')
+  assert.equal(requested[0].init.headers.Authorization, 'Bearer test-token')
+  assert.equal(api.absoluteReportUrl(view.viewUrl), 'http://127.0.0.1:8080/api/client/qc/report/T/v.pdf')
+
+  const bytes = await api.fetchExportPdfBytes(2, c.token)
+  assert.equal(Buffer.from(bytes).toString().slice(0, 5), '%PDF-')
+  const download = requested.find(item => String(item.url).includes('/api/client/qc/report/'))
+  assert.equal(download.url, 'http://127.0.0.1:8080/api/client/qc/report/T/d.pdf?download=1')
+  // 领短链的请求先于按短链下载
+  assert.ok(requested.findIndex(item => String(item.url).includes('purpose=download'))
+    < requested.findIndex(item => String(item.url).includes('/api/client/qc/report/')))
+})
+
+test('小程序 PDF 下载识别 401 信封，不把 JSON 当文档打开', async () => {
+  const data = new TextEncoder().encode(JSON.stringify({ code: 401, message: '未登录或 token 过期', data: null })).buffer
+  const c = client({ readFile: options => options.success({ data }) })
+  await assert.rejects(c.load('@/api/record').validateDownloadedPdf('/tmp/report.pdf', 200, c.token), error => error.code === 401)
+  assert.equal(c.token, '')
   assert.equal(c.unauthorized, 1)
-  assert.equal(c.token, '')
-  c.setToken('new-token')
-  const sign = await c.load('@/api/upload').signUpload('a.mp3', 1, 'old-token')
-  c.setUpload({ code: 202, data: null, msg: 'Token过期' })
-  await assert.rejects(c.load('@/api/upload').uploadRaw(sign, 'memory/a.mp3'))
-  assert.equal(c.token, 'new-token')
-  const current = await c.load('@/api/upload').signUpload('a.mp3', 1, c.token)
-  await assert.rejects(c.load('@/api/upload').uploadRaw(current, 'memory/a.mp3'))
-  assert.equal(c.token, '')
-  assert.equal(c.unauthorized, 2)
 })
 
-test('配置接口带 token，失败后可重试，切换身份不复用缓存', async () => {
-  let attempts = 0
-  const c = client({ respond: () => ++attempts === 1
-    ? { code: 201, data: null, msg: '失败' }
-    : { code: 200, data: [{ key: '最长录音时长', value: '30' }], msg: null } })
-  const api = c.load('@/api/configure')
-  await assert.rejects(api.fetchConfigure())
-  assert.equal((await api.fetchConfigure())[0].value, '30')
-  await api.fetchConfigure()
-  assert.equal(c.calls.length, 2)
-  c.setToken('another')
-  await api.fetchConfigure()
-  assert.equal(c.calls.length, 3)
-  assert.match(c.calls[2].url, /token=another/)
-  c.setToken('')
-  await assert.rejects(api.fetchConfigure())
-  assert.equal(c.calls.length, 3)
+test('小程序真实 PDF 文件通过签名校验', async () => {
+  const data = new TextEncoder().encode('%PDF-1.4 test').buffer
+  const c = client({ readFile: options => options.success({ data }) })
+  await c.load('@/api/record').validateDownloadedPdf('/tmp/report.pdf', 200, c.token)
 })
 
-test('PDF 只传 token、不携带 cookie；当前返回的是真 PDF 才生成下载地址', async () => {
-  let requested
-  const c = client({ globals: {
-    document: {},
-    fetch: async (...args) => {
-      requested = args
-      return new Response('%PDF-1.4 test', { headers: { 'content-type': 'application/pdf' } })
-    },
-    URL: { createObjectURL: () => 'blob:pdf' },
-  } })
-  const result = await c.load('@/api/record').fetchExportDownload(1, c.token)
-  assert.equal(requested[0], 'http://localhost:8081/pdf/export?token=test-token')
-  assert.equal(requested[1].credentials, 'omit')
-  assert.equal(result.downloadUrl, 'blob:pdf')
+/* ---------- 积分 / 邀请 / 法律条文 ---------- */
+
+test('积分概览、签到、明细走对的接口并原样返回', async () => {
+  const c = client({ respond: request => ({
+    code: 0, message: 'ok',
+    data: request.url.includes('/checkin')
+      ? { balance: 5, checkedInToday: true, checkinReward: 5, qcCostPerMinute: 0, qcMinCharge: 0, ocrCostPerImage: 2, pdfDownloadCost: 5, expiringSoonPoints: 0, nextExpiryAt: null }
+      : request.url.includes('/transactions')
+        ? { items: [{ id: 4, type: 'CHECKIN', points: 5, relatedJobId: null, remark: '每日签到', createdAt: '2026-12-14T12:15:17Z', expiresAt: '2027-01-13T12:15:17Z' }], total: 1, page: 0, size: 5 }
+        : { balance: 5, checkedInToday: false, checkinReward: 5, qcCostPerMinute: 0, qcMinCharge: 0, ocrCostPerImage: 2, pdfDownloadCost: 5, expiringSoonPoints: 0, nextExpiryAt: null },
+  }) })
+  const api = c.load('@/api/points')
+  const summary = await api.fetchPoints(c.token)
+  assert.equal(summary.ocrCostPerImage, 2)
+  assert.equal(summary.balance, 5)
+  const checked = await api.checkin(c.token)
+  assert.equal(checked.checkedInToday, true)
+  const list = await api.fetchPointTransactions(c.token, 0, 5, 'income')
+  assert.match(c.calls[2].url, /transactions\?page=0&size=5&direction=income/)
+  assert.equal(list.items[0].type, 'CHECKIN')
 })
 
-test('PDF 导出带上 audio_translation_id，token 仍在 URL 上', async () => {
-  let requested
-  const c = client({ globals: {
-    document: {},
-    fetch: async (...args) => {
-      requested = args
-      return new Response('%PDF-1.4 test', { headers: { 'content-type': 'application/pdf' } })
-    },
-    URL: { createObjectURL: () => 'blob:pdf' },
-  } })
-  await c.load('@/api/record').fetchExportDownload(1, c.token, 88)
-  assert.equal(requested[0], 'http://localhost:8081/pdf/export?token=test-token&audio_translation_id=88')
+test('邀请概览原样返回', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: { inviteCode: 'VXDDKK25', invitePath: '/client/index.html?invite=VXDDKK25', inviteCount: 2, todayRewardCount: 1, rewardPerInvite: 10, totalReward: 20, dailyLimit: 5, invitees: [] } }) })
+  const invite = await c.load('@/api/invite').fetchInvite(c.token)
+  assert.equal(c.calls[0].url, 'http://127.0.0.1:8080/api/client/invite')
+  assert.equal(invite.inviteCode, 'VXDDKK25')
+  assert.equal(invite.dailyLimit, 5)
 })
 
-test('PDF 接口返回 HTTP 200 的鉴权 JSON 时不能保存为 PDF', async () => {
-  const c = client({ globals: {
-    document: {},
-    fetch: async () => new Response(JSON.stringify({ code: 202, data: null, msg: 'Token过期' }), {
-      headers: { 'content-type': 'application/json' },
-    }),
-  } })
-  await assert.rejects(c.load('@/api/record').fetchExportDownload(1, c.token), error => error.code === 202)
-  assert.equal(c.token, '')
+test('法律条文是公共接口，不需要 Bearer；key 由固定清单收口', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: { key: 'privacy-policy', title: '隐私保护指引', content: '<h1>…</h1>', updatedBy: 'admin', updatedAt: '2026-12-12T21:30:00+08:00' } }) })
+  const legal = c.load('@/api/legal')
+  const doc = await legal.fetchLegal('privacy-policy')
+  assert.equal(c.calls[0].url, 'http://127.0.0.1:8080/api/legal/privacy-policy')
+  assert.equal(c.calls[0].header.Authorization, undefined)
+  assert.equal(doc.title, '隐私保护指引')
+  assert.equal(legal.isLegalKey('privacy-policy'), true)
+  assert.equal(legal.isLegalKey('not-a-key'), false)
+
+  const agreements = await c.load('@/api/agreement').fetchAgreements()
+  assert.equal(agreements.length, 4)
+  assert.ok(agreements.some(item => item.key === 'service-agreement'))
 })
+
+/* ---------- 页面可编译 ---------- */
 
 test('本次修改的 Vue 组件和页面可独立编译，不执行全局 build/typecheck/lint', () => {
-  for (const relative of ['pages/upload/index.vue', 'pages/report/detail.vue', 'components/SentenceItem.vue', 'components/UploadSelection.vue', 'components/ReportExportActions.vue']) {
+  for (const relative of ['pages/upload/index.vue', 'pages/report/detail.vue', 'components/SentenceItem.vue', 'components/UploadSelection.vue', 'components/ReportExportActions.vue', 'components/AccountLoginSheet.vue', 'components/SurveySheet.vue', 'pages/about/index.vue', 'pages/consent/index.vue']) {
     const filename = path.join(__dirname, '../src', relative)
     const { descriptor, errors } = parse(fs.readFileSync(filename, 'utf8'), { filename })
     assert.equal(errors.length, 0)
@@ -484,71 +506,4 @@ test('本次修改的 Vue 组件和页面可独立编译，不执行全局 build
   assert.doesNotMatch(source, /hit_texts/)
   assert.match(source, /sentence\.rules/)
   assert.doesNotMatch(source, /v-html/)
-})
-
-
-test('小程序 PDF 下载也识别 HTTP 200 的过期信封，不把 JSON 当文档打开', async () => {
-  const data = new TextEncoder().encode(JSON.stringify({ code: 202, data: null, msg: 'Token过期，请登录' })).buffer
-  const c = client({ readFile: options => options.success({ data }) })
-  await assert.rejects(c.load('@/api/record').validateDownloadedPdf('/tmp/report.pdf', 200, c.token), error => error.code === 202)
-  assert.equal(c.token, '')
-  assert.equal(c.unauthorized, 1)
-})
-
-test('小程序真实 PDF 文件通过签名校验', async () => {
-  const data = new TextEncoder().encode('%PDF-1.4 test').buffer
-  const c = client({ readFile: options => options.success({ data }) })
-  await c.load('@/api/record').validateDownloadedPdf('/tmp/report.pdf', 200, c.token)
-})
-
-test('H5 multipart 使用 omit，不手写 boundary，上传返回名原样用于任务参数', async () => {
-  const requests = []
-  const c = client({ nativeUpload: false, globals: {
-    fetch: async (url, init) => {
-      requests.push({ url, init })
-      return url.startsWith('blob:') ? new Response('audio')
-        : new Response(JSON.stringify({ code: 200, data: 'opaque-file-name.mp3', msg: null }))
-    },
-    FormData,
-  } })
-  const api = c.load('@/api/upload')
-  const sign = await api.signUpload('原文件.mp3', 10, c.token)
-  const progress = []
-  await api.uploadRaw(sign, 'blob:audio', value => progress.push(value))
-  assert.equal(requests[1].init.credentials, 'omit')
-  assert.equal(requests[1].init.method, 'POST')
-  assert.equal(requests[1].init.headers['Content-Type'], undefined)
-  assert.equal(requests[1].init.body.get('file').name, '原文件.mp3')
-  assert.deepEqual(progress, [null, 100])
-  await api.submitTask([sign.uploadId], 1, c.token)
-  assert.equal(new URLSearchParams(c.calls[0].data).get('audio'), 'opaque-file-name.mp3')
-})
-
-test('上传成功信封未返回文件名时不能登记任务', async () => {
-  const c = client()
-  const api = c.load('@/api/upload')
-  const sign = await api.signUpload('a.mp3', 1, c.token)
-  c.setUpload({ code: 200, data: null, msg: null })
-  await assert.rejects(api.uploadRaw(sign, 'memory/a.mp3'))
-  await assert.rejects(api.completeUpload(sign.uploadId, c.token))
-})
-
-
-test('H5 表单请求和查询均显式禁用 cookie，业务失败正常拒绝', async () => {
-  const requests = []
-  const c = client({ globals: {
-    document: {},
-    fetch: async (url, init) => {
-      requests.push({ url, init })
-      return new Response(JSON.stringify({ code: 201, data: null, msg: '业务失败' }))
-    },
-  } })
-  await assert.rejects(c.request.request({ url: '/audio_translation/list', data: { page: 0 } }), error => error.code === 201)
-  assert.match(requests[0].url, /page=0/)
-  assert.equal(requests[0].init.credentials, 'omit')
-  await assert.rejects(c.request.request({ url: '/user/login', method: 'POST', form: true, token: '', data: { username: 'a+b', password: 'c&d' } }))
-  assert.equal(requests[1].init.credentials, 'omit')
-  assert.equal(requests[1].init.headers['Content-Type'], 'application/x-www-form-urlencoded')
-  assert.equal(new URLSearchParams(requests[1].init.body).get('password'), 'c&d')
-  assert.equal(c.unauthorized, 0)
 })

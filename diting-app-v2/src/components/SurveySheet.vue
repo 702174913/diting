@@ -18,7 +18,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  pick: [questionId: number, option: string]
+  pick: [questionId: string, option: string]
   submit: []
   cancel: []
 }>()
@@ -28,7 +28,7 @@ const answered = computed(() => answeredCount(props.answers, questions.value))
 const complete = computed(() => isComplete(props.answers, questions.value))
 const missing = computed(() => questions.value.length - answered.value)
 
-function choose(questionId: number, option: string) {
+function choose(questionId: string, option: string) {
   emit('pick', questionId, option)
 }
 </script>

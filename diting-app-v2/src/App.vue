@@ -3,7 +3,7 @@ import { onHide, onLaunch, onShow } from '@dcloudio/uni-app'
 import { captureParentUserId } from '@/utils/referral'
 
 onLaunch((options) => {
-  // 分享进入时先接住分享者 user_id，登录成功后作为 parent_user_id 上报
+  // 分享进入时先接住邀请码，注册时作为 inviteCode 提交后端
   captureParentUserId(options?.query)
 })
 

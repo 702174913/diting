@@ -1,139 +1,69 @@
-/** 将 client 的音频/图片识别记录映射到现有列表和报告页面，不推断规则名或评分。 */
-import { configureMap } from './configure'
+/**
+ * 质检记录映射层：把新后端（/api/client/qc/**）的响应整理成页面用的
+ * TaskItem / ReportDetail / AssetItem。只搬运后端给出的内容，不推断规则名或评分。
+ */
 import { ApiError, BASE_URL, unwrapEnvelope } from './request'
 import {
-  PAGE_SIZE,
-  type AudioTranslationRaw,
-  type DialogueRaw,
-  getAudioTranslation,
-  listAudioTranslations,
-  parseDialogues,
-  parseTranscriptionDialogues,
-} from './tingwu'
-import type { AssetItem, DeletionStatus, MatchItem, Paged, ReportDetail, Sentence, TaskItem, TaskStatus } from '@/types/api'
+  createReportToken,
+  fetchAnalyzeDetail,
+  fetchAnalyzeList,
+  fetchAnalyzeMedia,
+} from './qc'
+import type {
+  AnalyzeResponse,
+  AssetItem,
+  DeletionStatus,
+  MatchItem,
+  Paged,
+  QcAnalysisSummaryResponse,
+  ReportDetail,
+  Sentence,
+  SpeakerRole,
+  TaskItem,
+  TaskStatus,
+} from '@/types/api'
 
 export type { TaskStatus }
 
-/** task_status 只代表转写阶段，必须以业务 status=7/9 判断结束。 */
-function mapStatus(status: number): TaskStatus {
+/** 后端 qc_status -> 前端展示状态 */
+function mapStatus(status: string): TaskStatus {
   switch (status) {
-    case 0: return 'QUEUED'
-    case 2: return 'TRANSCRIBING'
-    case 3: return 'PARSING'
-    case 5: return 'ANALYZING'
-    case 7: return 'COMPLETED'
-    case 9: return 'FAILED'
-    default: return 'ANALYZING'
+    case 'PENDING': return 'QUEUED'
+    case 'TRANSCRIBING': return 'TRANSCRIBING'
+    case 'WAITING_SPEAKER': return 'WAITING_SPEAKER'
+    case 'COMPLETED': return 'COMPLETED'
+    case 'FAILED': return 'FAILED'
+    default: return 'QUEUED'
   }
 }
 
-/**
- * 以整理后的完整对话为底，把匹配结果里的 model_ids / hit_texts 合并进来。
- * 同一对话的两份列表通常等长同序，按下标对齐；长度不一致时按原文内容匹配，
- * 这样即使 match_result 只保存命中项，未命中的句子也不会从「对话」里消失。
- */
-function mergeDialogueHits(base: DialogueRaw[], matches: DialogueRaw[]): DialogueRaw[] {
-  if (!base.length) {
-    return matches
-  }
-  if (!matches.length) {
-    return base
-  }
-  if (base.length === matches.length) {
-    return base.map((dialogue, index) => ({
-      ...dialogue,
-      speaker: dialogue.speaker || matches[index].speaker,
-      model_ids: matches[index].model_ids,
-      models: matches[index].models,
-      hit_texts: matches[index].hit_texts,
-    }))
-  }
-  const remaining = [...matches]
-  return base.map((dialogue) => {
-    const index = remaining.findIndex(match => match.content === dialogue.content)
-    if (index < 0) {
-      return dialogue
-    }
-    const [match] = remaining.splice(index, 1)
-    return {
-      ...dialogue,
-      speaker: dialogue.speaker || match.speaker,
-      model_ids: match.model_ids,
-      models: match.models,
-      hit_texts: match.hit_texts,
-    }
-  })
-}
-
-function taskDialogues(task: AudioTranslationRaw): { dialogue: DialogueRaw, kind: 'AUDIO' | 'IMAGE' }[] {
-  const audioMatches = parseDialogues(task.match_result)
-  const pictureMatches = parseDialogues(task.picture_match_results)
-  const audioTranscript = parseDialogues(task.handle_result)
-  const audio = mergeDialogueHits(
-    audioTranscript.length ? audioTranscript : parseTranscriptionDialogues(task.translation_result),
-    audioMatches,
-  )
-  const pictures = mergeDialogueHits(
-    parseDialogues(task.picture_handle_results),
-    pictureMatches,
-  )
-  return [
-    ...audio.map(dialogue => ({ dialogue, kind: 'AUDIO' as const })),
-    ...pictures.map(dialogue => ({ dialogue, kind: 'IMAGE' as const })),
-  ]
-}
-
-function hasHit(dialogue: DialogueRaw): boolean {
-  return dialogue.model_ids.length > 0 || dialogue.models.length > 0 || dialogue.hit_texts.length > 0
-}
-
-/** 问题清单：直接取 match_result / picture_match_results 里带命中的项。 */
-function buildMatches(task: AudioTranslationRaw): MatchItem[] {
-  const rows: { dialogue: DialogueRaw, source: 'AUDIO' | 'IMAGE' }[] = [
-    ...parseDialogues(task.match_result).map(dialogue => ({ dialogue, source: 'AUDIO' as const })),
-    ...parseDialogues(task.picture_match_results).map(dialogue => ({ dialogue, source: 'IMAGE' as const })),
-  ]
-  return rows.filter(({ dialogue }) => hasHit(dialogue)).map(({ dialogue, source }, index) => ({
-    id: index + 1,
-    source,
-    speaker: dialogue.speaker,
-    content: dialogue.content,
-    hitTexts: dialogue.hit_texts,
-    rules: dialogue.models,
-  }))
-}
-
-function toTaskItem(task: AudioTranslationRaw): TaskItem {
-  const dialogues = taskDialogues(task)
-  const completed = task.status === 7
-  const flagged = buildMatches(task).length
+function mapSummary(summary: QcAnalysisSummaryResponse): TaskItem {
+  const completed = summary.status === 'COMPLETED'
   return {
-    id: task.audio_translation_id,
-    taskId: task.task_id ?? '',
-    status: mapStatus(task.status),
-    durationSec: task.audio_duration ?? 0,
-    createdAt: task.createtime ?? '',
-    sentenceCount: completed ? dialogues.length : undefined,
-    flaggedCount: completed ? flagged : undefined,
-    violationCount: completed ? flagged : undefined,
+    id: summary.id,
+    taskId: String(summary.id),
+    status: mapStatus(summary.status),
+    durationSec: 0,
+    createdAt: summary.createdAt ?? '',
+    violationCount: completed ? summary.violationCount : undefined,
+    flaggedCount: completed ? summary.violationCount : undefined,
     reportPublished: completed,
   }
 }
 
-/** UI 页码从 1 起，后端从 0 起且固定 20 条；后端没有总量字段。 */
+/** UI 页码从 1 起，后端从 0 起；后端有总量字段。 */
 export async function fetchTaskList(
   token: string,
   page = 1,
-  _pageSize = PAGE_SIZE,
-  status?: TaskStatus,
+  pageSize = 20,
+  _status?: TaskStatus,
 ): Promise<Paged<TaskItem>> {
-  const list = await listAudioTranslations(Math.max(0, page - 1), token)
-  const items = list.map(toTaskItem)
+  const result = await fetchAnalyzeList(token, Math.max(0, page - 1), Math.min(50, Math.max(1, pageSize)))
   return {
-    items: status ? items.filter(item => item.status === status) : items,
-    total: (page - 1) * PAGE_SIZE + items.length + (items.length === PAGE_SIZE ? 1 : 0),
+    items: result.items.map(mapSummary),
+    total: result.total,
     page,
-    pageSize: PAGE_SIZE,
+    pageSize,
   }
 }
 
@@ -141,19 +71,14 @@ export async function fetchTaskList(
  * 详情页会同时拉报告、原件和任务状态，三处都要这条记录。
  * 只合并「同一时刻在飞」的请求：首个请求结束后仍按轮询节奏重新拉最新状态。
  */
-let taskInFlight: { key: string, promise: Promise<AudioTranslationRaw> } | null = null
+let taskInFlight: { key: string, promise: Promise<AnalyzeResponse> } | null = null
 
-function requireTask(id: number, token: string): Promise<AudioTranslationRaw> {
+function requireTask(id: number, token: string): Promise<AnalyzeResponse> {
   const key = `${id}:${token}`
   if (taskInFlight?.key === key) {
     return taskInFlight.promise
   }
-  const promise = getAudioTranslation(id, token).then((task) => {
-    if (!task) {
-      throw new ApiError(404, '记录不存在或无权访问')
-    }
-    return task
-  }).finally(() => {
+  const promise = fetchAnalyzeDetail(id, token).finally(() => {
     if (taskInFlight?.promise === promise) {
       taskInFlight = null
     }
@@ -163,217 +88,319 @@ function requireTask(id: number, token: string): Promise<AudioTranslationRaw> {
 }
 
 export async function fetchTaskStatus(id: number, token: string): Promise<TaskItem> {
-  return toTaskItem(await requireTask(id, token))
-}
-
-function splitKeys(raw: string | null | undefined): string[] {
-  return raw ? raw.split(',').map(item => item.trim()).filter(Boolean) : []
-}
-
-function mediaFormatOf(name: string): string | null {
-  const extension = name.split('.').pop()?.toLowerCase()
-  return extension && extension !== name ? extension : null
-}
-
-/** 配置里的 OSS 前缀 + 详情返回的对象名；对象名可能含中文或空格，按路径段编码。 */
-function objectUrl(base: string, key: string): string | null {
-  const prefix = base.trim()
-  const objectKey = key.trim()
-  if (!prefix || !objectKey) {
-    return null
-  }
-  if (/^https?:\/\//i.test(objectKey)) {
-    return objectKey
-  }
-  const joined = `${prefix.endsWith('/') ? prefix : `${prefix}/`}${objectKey.replace(/^\/+/, '')}`
-  return joined.split('/').map((segment, index) => {
-    if (index < 3) {
-      return segment
-    }
-    try {
-      return encodeURIComponent(decodeURIComponent(segment))
-    }
-    catch {
-      return encodeURIComponent(segment)
-    }
-  }).join('/')
-}
-
-/** 原件预览：录音与图片的对象名来自记录详情，前缀来自配置 OSS_BASE_URL。 */
-export async function fetchAssets(taskId: number, token: string): Promise<AssetItem[]> {
-  const [task, config] = await Promise.all([
-    requireTask(taskId, token),
-    configureMap(token),
-  ])
-  const base = config.OSS_BASE_URL ?? ''
-  const assets: AssetItem[] = []
-  if (task.audio) {
-    assets.push({
-      assetId: assets.length + 1,
-      kind: 'AUDIO',
-      sequence: 1,
-      filename: task.audio_name || task.audio,
-      mediaFormat: mediaFormatOf(task.audio),
-      sizeBytes: null,
-      ocrStatus: '',
-      purged: false,
-      url: objectUrl(base, task.audio),
-      urlExpiresAt: null,
-    })
-  }
-  const pictures = splitKeys(task.pictures)
-  const pictureNames = splitKeys(task.picture_names)
-  pictures.forEach((key, index) => {
-    assets.push({
-      assetId: assets.length + 1,
-      kind: 'IMAGE',
-      sequence: index + 1,
-      filename: pictureNames[index] || key,
-      mediaFormat: mediaFormatOf(key),
-      sizeBytes: null,
-      ocrStatus: '',
-      purged: false,
-      url: objectUrl(base, key),
-      urlExpiresAt: null,
-    })
+  const task = await requireTask(id, token)
+  return mapSummary({
+    id: task.id,
+    status: task.status,
+    stage: task.stage,
+    speakerCount: task.speakers?.length ?? 0,
+    violationCount: task.status === 'COMPLETED' ? countViolations(task) : 0,
+    errorMessage: task.errorMessage,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
   })
-  return assets
 }
 
-function buildSentences(task: AudioTranslationRaw): Sentence[] {
-  return taskDialogues(task).map(({ dialogue, kind }, index) => {
+function countViolations(task: AnalyzeResponse): number {
+  const violations = task.qcResult?.violations
+  return Array.isArray(violations) ? violations.length : 0
+}
+
+/* ---------- 质检结果 -> 句子与匹配项 ---------- */
+
+/** 用违规证据在句子原文里找高亮区间：证据是原文子串时才能点亮 */
+function highlightRanges(text: string, evidenceList: string[]): { start: number, end: number }[] {
+  const ranges: { start: number, end: number }[] = []
+  for (const evidence of evidenceList) {
+    if (!evidence) {
+      continue
+    }
+    let start = text.indexOf(evidence)
+    while (start >= 0) {
+      ranges.push({ start, end: start + evidence.length })
+      start = text.indexOf(evidence, start + evidence.length)
+    }
+  }
+  const merged: { start: number, end: number }[] = []
+  for (const range of ranges.sort((a, b) => a.start - b.start)) {
+    const previous = merged[merged.length - 1]
+    if (previous && range.start <= previous.end) {
+      previous.end = Math.max(previous.end, range.end)
+    }
+    else {
+      merged.push({ ...range })
+    }
+  }
+  return merged
+}
+
+interface ViolationLike {
+  code: string
+  name: string
+  count: number
+  evidenceList: string[]
+  segments: number[] | null
+  status: string | null
+  source: string | null
+  basis?: string
+}
+
+/** violations 与 popupResult.decisions 统一成一种「要留意」条目 */
+function flattenFindings(task: AnalyzeResponse): ViolationLike[] {
+  const rows: ViolationLike[] = []
+  const violations = task.qcResult?.violations
+  if (Array.isArray(violations)) {
+    for (const violation of violations) {
+      rows.push({
+        code: violation.code,
+        name: violation.name,
+        count: violation.count ?? 0,
+        evidenceList: violation.evidenceList ?? [],
+        segments: violation.segments ?? null,
+        status: violation.status,
+        source: violation.source,
+      })
+    }
+  }
+  const decisions = task.popupResult?.decisions
+  if (Array.isArray(decisions)) {
+    const knownCodes = new Set(rows.map(row => row.code))
+    for (const decision of decisions) {
+      // 弹框结论里「违规成立」与违规列表重复；只补充冲突/存疑/未违规与转人工的口径
+      const duplicated = decision.status === 'violation' && knownCodes.has(decision.code)
+      if (duplicated && !decision.escalate) {
+        continue
+      }
+      rows.push({
+        code: decision.code,
+        name: decision.ruleName,
+        count: 1,
+        evidenceList: decision.evidence ?? [],
+        segments: null,
+        status: decision.status,
+        source: '弹框',
+        basis: decision.basis || undefined,
+      })
+    }
+  }
+  return rows
+}
+
+function speakerLabelOf(speakerId: string | number | null | undefined): string {
+  return speakerId === null || speakerId === undefined || speakerId === '' ? '未知' : String(speakerId)
+}
+
+function buildMatches(task: AnalyzeResponse): MatchItem[] {
+  const findings = flattenFindings(task)
+  const segments = task.transcriptSegments ?? []
+  return findings.map((finding, index) => {
+    // 说话人取证据句里的第一个；弹框类没有分段则留空
+    const segmentIndex = finding.segments?.length ? finding.segments[0] : -1
+    const speaker = segmentIndex >= 0 && segmentIndex < segments.length
+      ? segments[segmentIndex]?.speakerId
+      : undefined
+    return {
+      id: index + 1,
+      source: 'AUDIO',
+      speaker: speakerLabelOf(speaker),
+      content: finding.evidenceList[0] ?? finding.basis ?? finding.name,
+      hitTexts: finding.evidenceList,
+      rules: [{
+        modelId: 0,
+        serialNumber: finding.code,
+        violationType: finding.status ?? '',
+        violationName: finding.name,
+        provisions: [],
+      }],
+      label: finding.source === '弹框' ? '弹框确认' : undefined,
+    }
+  })
+}
+
+function buildSentences(task: AnalyzeResponse): Sentence[] {
+  const findings = flattenFindings(task)
+  const mapping = task.speakerMapping ?? {}
+  const segments = task.transcriptSegments ?? []
+  const roleOf = (speakerId: string): 'AGENT' | 'CUSTOMER' | 'UNKNOWN' => {
+    const role = mapping[String(speakerId)]
+    return role === 'agent' ? 'AGENT' : role === 'customer' ? 'CUSTOMER' : 'UNKNOWN'
+  }
+
+  if (segments.length === 0) {
+    // 纯图片任务没有分段：OCR 全文作为单句展示，说话人取提交时选择的口径
+    const ocrText = (task.ocrText ?? '').trim()
+    if (!ocrText) {
+      return []
+    }
+    const highlights = findings.flatMap(finding => highlightRanges(ocrText, finding.evidenceList))
+    return [{
+      id: 1,
+      sequence: 1,
+      sourceAssetId: null,
+      speakerId: null,
+      sourceKind: 'IMAGE',
+      role: task.speaker === 'customer' ? 'CUSTOMER' : 'AGENT',
+      startMs: 0,
+      endMs: 0,
+      text: ocrText,
+      speechSpeed: null,
+      highlights: highlights.map(range => ({ sentenceId: 1, ...range })),
+      ruleVersionIds: [],
+      hitTexts: [],
+      rules: [],
+      notes: [],
+    }]
+  }
+
+  return segments.map((segment, index) => {
     const id = index + 1
-    const ranges: { start: number, end: number }[] = []
-    // 原文作为纯文本展示，只对实际出现的 hit_texts 做高亮，不解释 HTML。
-    for (const hit of dialogue.hit_texts) {
-      let start = dialogue.content.indexOf(hit)
-      while (start >= 0) {
-        ranges.push({ start, end: start + hit.length })
-        start = dialogue.content.indexOf(hit, start + hit.length)
-      }
-    }
-    const merged: typeof ranges = []
-    for (const range of ranges.sort((a, b) => a.start - b.start)) {
-      const previous = merged[merged.length - 1]
-      if (previous && range.start <= previous.end) {
-        previous.end = Math.max(previous.end, range.end)
-      }
-      else {
-        merged.push({ ...range })
-      }
-    }
+    const text = segment.text ?? ''
+    // 只在「命中分段」里找高亮；弹框类没有分段索引则不参与句子高亮
+    const segmentFindings = findings.filter(finding => finding.segments?.includes(index))
+    const ranges = segmentFindings.flatMap(finding => highlightRanges(text, finding.evidenceList))
+    const notes = segmentFindings.map(finding => finding.name)
     return {
       id,
       sequence: id,
       sourceAssetId: null,
-      sourceKind: kind,
-      speaker: dialogue.speaker,
-      speakerId: /^\d+$/.test(dialogue.speaker) ? Number(dialogue.speaker) : null,
-      role: 'UNKNOWN',
+      sourceKind: 'AUDIO',
+      speakerId: /^\d+$/.test(segment.speakerId) ? Number(segment.speakerId) : null,
+      speaker: segment.speakerId,
+      role: roleOf(segment.speakerId),
       startMs: 0,
       endMs: 0,
-      hasTiming: false,
-      text: dialogue.content,
+      text,
       speechSpeed: null,
-      highlights: merged.map(range => ({ sentenceId: id, ...range })),
-      ruleVersionIds: dialogue.model_ids,
-      modelIds: dialogue.model_ids,
-      hitTexts: dialogue.hit_texts,
-      rules: dialogue.models,
-      notes: hasHit(dialogue) && dialogue.models.length === 0 ? ['命中规则，请留意'] : [],
+      highlights: ranges.map(range => ({ sentenceId: id, ...range })),
+      ruleVersionIds: [],
+      hitTexts: [],
+      rules: [],
+      notes,
     }
   })
 }
 
+/** PDF 报告编号：DT-yyyyMMdd-序号，与导出文件名口径一致 */
+function reportNoOf(task: AnalyzeResponse): string {
+  const day = (task.createdAt ?? '').slice(0, 10).replaceAll('-', '')
+  return `DT-${day || 'unknown'}-${task.id}`
+}
+
 export async function fetchReport(id: number, token: string, _version?: number): Promise<ReportDetail> {
   const task = await requireTask(id, token)
-  const published = task.status === 7
+  const completed = task.status === 'COMPLETED'
+  const published = completed && task.qcResult !== null && task.qcResult !== undefined
   const sentences = buildSentences(task)
   const matches = buildMatches(task)
-  const flaggedCount = matches.length
-  const reportStatus = published ? 'PUBLISHED' : task.status === 9 ? 'FAILED' : 'ANALYZING'
+  const violationCount = matches.length
+  const reportStatus = published ? 'PUBLISHED' : task.status === 'FAILED' ? 'FAILED' : 'ANALYZING'
+  const speakerMapping = Object.entries(task.speakerMapping ?? {}).map(([speakerId, role]): SpeakerRole => ({
+    speakerId: Number(speakerId),
+    role: role === 'agent' ? 'AGENT' : role === 'customer' ? 'CUSTOMER' : 'UNKNOWN',
+  }))
   return {
-    id: task.audio_translation_id,
-    taskId: task.task_id ?? '',
-    reportNo: task.task_id || String(task.audio_translation_id),
+    id: task.id,
+    taskId: String(task.id),
+    reportNo: reportNoOf(task),
     taskStatus: mapStatus(task.status),
-    durationSec: task.audio_duration ?? null,
-    createdAt: task.createtime ?? '',
+    durationSec: null,
+    createdAt: task.createdAt ?? '',
     reportVersionId: published ? 1 : null,
     reportVersion: published ? 1 : null,
     status: reportStatus,
     latestStatus: reportStatus,
     mappingRevision: 0,
-    speakerMapping: [],
-    rolesConfirmed: true,
+    speakerMapping,
+    rolesConfirmed: !task.needsSpeakerMapping,
     sentenceCount: sentences.length,
-    flaggedCount,
-    violationCount: flaggedCount,
+    flaggedCount: violationCount,
+    violationCount,
     riskScore: null,
     complianceScore: null,
     threshold: null,
-    riskFlagged: flaggedCount > 0,
-    publishedAt: published ? task.createtime : null,
-    audioAvailable: Boolean(task.audio),
+    riskFlagged: false,
+    publishedAt: published ? task.updatedAt : null,
+    audioAvailable: true,
     notes: [],
     sentences,
     violations: [],
     matches,
+    needsSpeakerMapping: Boolean(task.needsSpeakerMapping),
+    speakers: task.speakers ?? [],
   }
 }
 
-// ---------------- 导出（同步 PDF） ----------------
+/* ---------- 原件（media 接口给出 OSS 短链） ---------- */
 
-export interface ExportStatus {
-  exportId: number
-  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED'
-  withAudio: boolean
-  fileType: 'pdf' | 'zip'
-  errorCode: string | null
-  expiresAt: string | null
-}
-
-/** 后端只有一次性的 /pdf/export，这里虚拟一个立即完成的作业以复用页面流程 */
-export function createExport(
-  _id: number,
-  _reportVersionId: number,
-  _token: string,
-  withAudio = false,
-): Promise<{ exportId: number, status: string, fileType: string }> {
-  if (withAudio) {
-    return Promise.reject(new ApiError(501, '当前仅支持导出 PDF 报告'))
+export async function fetchAssets(taskId: number, token: string): Promise<AssetItem[]> {
+  const media = await fetchAnalyzeMedia(taskId, token)
+  if (!Array.isArray(media)) {
+    return []
   }
-  return Promise.resolve({ exportId: 1, status: 'COMPLETED', fileType: withAudio ? 'zip' : 'pdf' })
-}
-
-export function fetchExport(exportId: number, _token: string): Promise<ExportStatus> {
-  return Promise.resolve({
-    exportId,
-    status: 'COMPLETED',
-    withAudio: false,
-    fileType: 'pdf',
-    errorCode: null,
-    expiresAt: null,
+  return media.map((item, index) => {
+    const extension = item.originalName?.split('.').pop()?.toLowerCase() ?? ''
+    return {
+      assetId: item.id,
+      kind: item.kind,
+      sequence: index + 1,
+      filename: item.originalName || '',
+      mediaFormat: extension || null,
+      sizeBytes: item.size ?? null,
+      ocrStatus: '',
+      purged: false,
+      url: item.url ?? null,
+      urlExpiresAt: null,
+    }
   })
 }
 
-/** 轮询导出作业：本后端同步可用，直接返回终态；保留签名以复用页面逻辑 */
-export async function waitExport(exportId: number, token: string, _timeoutMs = 60000): Promise<ExportStatus | null> {
-  return fetchExport(exportId, token)
+/* ---------- 导出（report-token 短链） ---------- */
+
+/** 下载地址是相对路径（/api/client/qc/report/...），拼上基址才是完整地址 */
+export function absoluteReportUrl(path: string): string {
+  return `${BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
 }
 
 /**
- * 导出指定记录的 PDF：/pdf/export 接受 token 与 audio_translation_id，
- * 后者用于导出本条记录的报告；不传时退回后端默认行为。
+ * 导出记录的 PDF 字节：先领 download 短链（首次扣积分），再拉流。
+ * H5 直接 fetch；小程序先 downloadFile 到临时文件再回读。
  */
-function exportPdfUrl(token: string, audioTranslationId?: number): string {
-  const query = [
-    token ? `token=${encodeURIComponent(token)}` : '',
-    typeof audioTranslationId === 'number' && Number.isSafeInteger(audioTranslationId) && audioTranslationId > 0
-      ? `audio_translation_id=${audioTranslationId}`
-      : '',
-  ].filter(Boolean).join('&')
-  return `${BASE_URL}/pdf/export${query ? `?${query}` : ''}`
+export async function fetchExportPdfBytes(id: number, token: string): Promise<Uint8Array> {
+  const report = await createReportToken(id, 'download', token)
+  const url = absoluteReportUrl(report.downloadUrl)
+  if (typeof document !== 'undefined' && typeof fetch === 'function') {
+    let res: Response
+    try {
+      res = await fetch(url, { credentials: 'omit' })
+    }
+    catch {
+      throw new ApiError(0, '导出下载失败，请检查网络后重试')
+    }
+    if (res.headers.get('content-type')?.includes('json')) {
+      unwrapEnvelope(await res.json(), res.status, token)
+      throw new ApiError(500, '导出接口未返回 PDF 文件')
+    }
+    if (!res.ok) {
+      throw new ApiError(res.status, '导出下载失败，请重试')
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    if (!startsWithPdf(bytes)) {
+      throw new ApiError(500, '导出接口未返回 PDF 文件')
+    }
+    return bytes
+  }
+  const bytes = await readFileBytes(await downloadToTemp(url))
+  if (startsWithPdf(bytes)) {
+    return bytes
+  }
+  try {
+    const text = decodeURIComponent(Array.from(bytes, byte => `%${byte.toString(16).padStart(2, '0')}`).join(''))
+    unwrapEnvelope(JSON.parse(text), 200, token)
+  }
+  catch {
+    // 解析失败统一按非 PDF 处理
+  }
+  throw new ApiError(500, '导出接口未返回 PDF 文件')
 }
 
 function startsWithPdf(bytes: Uint8Array): boolean {
@@ -386,12 +413,6 @@ function fileSystem() {
       readFile: (options: {
         filePath: string
         success: (res: { data: ArrayBuffer }) => void
-        fail: () => void
-      }) => void
-      writeFile?: (options: {
-        filePath: string
-        data: ArrayBuffer
-        success: () => void
         fail: () => void
       }) => void
     }
@@ -428,45 +449,7 @@ function downloadToTemp(url: string): Promise<string> {
   })
 }
 
-/** 导出记录的 PDF 字节：H5 直接拉流，小程序先下载临时文件再读取。 */
-export async function fetchExportPdfBytes(audioTranslationId: number, token: string): Promise<Uint8Array> {
-  const url = exportPdfUrl(token, audioTranslationId)
-  if (typeof document !== 'undefined' && typeof fetch === 'function') {
-    let res: Response
-    try {
-      res = await fetch(url, { credentials: 'omit' })
-    }
-    catch {
-      throw new ApiError(0, '导出下载失败，请检查网络后重试')
-    }
-    if (res.headers.get('content-type')?.includes('json')) {
-      unwrapEnvelope(await res.json(), res.status, token)
-      throw new ApiError(500, '导出接口未返回 PDF 文件')
-    }
-    if (!res.ok) {
-      throw new ApiError(res.status, '导出下载失败，请重试')
-    }
-    const bytes = new Uint8Array(await res.arrayBuffer())
-    if (!startsWithPdf(bytes)) {
-      throw new ApiError(500, '导出接口未返回 PDF 文件')
-    }
-    return bytes
-  }
-  const bytes = await readFileBytes(await downloadToTemp(url))
-  if (startsWithPdf(bytes)) {
-    return bytes
-  }
-  try {
-    const text = decodeURIComponent(Array.from(bytes, byte => `%${byte.toString(16).padStart(2, '0')}`).join(''))
-    unwrapEnvelope(JSON.parse(text), 200, token)
-  }
-  catch {
-    // 解析失败统一按非 PDF 处理
-  }
-  throw new ApiError(500, '导出接口未返回 PDF 文件')
-}
-
-/** 原件字节：录音与图片都在配置的 OSS 下，按地址直接取。 */
+/** 原件字节：media 接口给出的 OSS 短链，按地址直接取。 */
 export async function fetchOriginalBytes(url: string, _token: string): Promise<Uint8Array> {
   if (typeof document !== 'undefined' && typeof fetch === 'function') {
     let res: Response
@@ -484,50 +467,25 @@ export async function fetchOriginalBytes(url: string, _token: string): Promise<U
   return readFileBytes(await downloadToTemp(url))
 }
 
-export async function fetchExportDownload(
-  exportId: number,
-  token: string,
-  audioTranslationId?: number,
-): Promise<{ exportId: number, fileType: string, downloadUrl: string, expiresAt: string | null }> {
-  const url = exportPdfUrl(token, audioTranslationId)
-  if (typeof document !== 'undefined' && typeof fetch === 'function') {
-    const res = await fetch(url, { credentials: 'omit' })
-    if (res.headers.get('content-type')?.includes('json')) {
-      unwrapEnvelope(await res.json(), res.status, token)
-      throw new ApiError(500, '导出接口未返回 PDF 文件')
-    }
-    if (!res.ok) {
-      throw new ApiError(res.status, '导出下载失败，请重试')
-    }
-    const blob = await res.blob()
-    if (!(await blob.slice(0, 5).text()).startsWith('%PDF-')) {
-      // 某些服务错误仍返回 HTTP 200，不能把 JSON/HTML 当作 PDF 下载。
-      throw new ApiError(500, '导出接口未返回 PDF 文件')
-    }
-    const objectUrl = URL.createObjectURL(blob)
-    return { exportId, fileType: 'pdf', downloadUrl: objectUrl, expiresAt: null }
-  }
-  return { exportId, fileType: 'pdf', downloadUrl: url, expiresAt: null }
-}
-
-/** 小程序下载成功不代表拿到了 PDF：HTTP 200 也可能是 code=202 的 JSON。 */
+/** 小程序下载成功不代表拿到了 PDF：HTTP 200 也可能是错误信封 JSON。 */
 export async function validateDownloadedPdf(filePath: string, statusCode: number, token: string): Promise<void> {
   if (statusCode >= 400) {
     unwrapEnvelope(null, statusCode, token)
   }
-  const fs = (uni as unknown as {
-    getFileSystemManager?: () => {
-      readFile: (options: {
-        filePath: string
-        success: (res: { data: ArrayBuffer }) => void
-        fail: () => void
-      }) => void
-    }
-  }).getFileSystemManager?.()
-  if (!fs?.readFile) {
-    throw new ApiError(501, '当前平台暂不支持读取导出文件')
-  }
   const data = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const fs = (uni as unknown as {
+      getFileSystemManager?: () => {
+        readFile: (options: {
+          filePath: string
+          success: (res: { data: ArrayBuffer }) => void
+          fail: () => void
+        }) => void
+      }
+    }).getFileSystemManager?.()
+    if (!fs?.readFile) {
+      reject(new ApiError(501, '当前平台暂不支持读取导出文件'))
+      return
+    }
     fs.readFile({ filePath, success: res => resolve(res.data), fail: () => reject(new ApiError(500, '读取 PDF 失败，请重试')) })
   })
   const bytes = new Uint8Array(data)
@@ -546,7 +504,7 @@ export async function validateDownloadedPdf(filePath: string, statusCode: number
   throw new ApiError(500, '导出接口未返回 PDF 文件')
 }
 
-// ---------------- 删除 / 抹除（后端未提供） ----------------
+/* ---------- 删除 / 抹除（新后端未提供） ---------- */
 
 export function deleteRecording(_id: number, _token: string): Promise<{ deletionJobId: number, status: string }> {
   return Promise.reject(new ApiError(501, '当前服务暂不支持删除记录'))
