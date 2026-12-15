@@ -151,29 +151,85 @@ test('引导页三步齐全，末步按钮改为开始使用', () => {
   assert.match(h.template, /@change="onChange"/)
 })
 
-test('引导页完成：未登录直接进入登录页，已登录则返回来处', () => {
-  const guest = createHarness('pages/welcome/index.vue', { store: { token: '', userInfo: null } })
+test('引导页完成：小程序未登录时静默微信登录，H5 跳登录页，已登录则返回来处', async () => {
+  let guestLoginCalls = 0
+  const guest = createHarness('pages/welcome/index.vue', {
+    store: {
+      token: '',
+      userInfo: null,
+      ensureLogin: async () => {
+        guestLoginCalls += 1
+        return true
+      },
+    },
+  })
   assert.match(guest.template, /@click="finish"/)
-  guest.state.finish()
+  await guest.state.finish()
   assert.equal(guest.writes.diting_onboarded_v1, true)
-  assert.deepEqual(guest.nav, ['/pages/login/index?returnTab=home'])
+  assert.equal(guestLoginCalls, 1)
+  assert.deepEqual(guest.nav, ['back'])
+
+  // 冷启动直接落在引导页时没有上一页：静默登录后回首页兜底
+  let coldLoginCalls = 0
+  const coldGuest = createHarness('pages/welcome/index.vue', {
+    pages: [{}],
+    store: {
+      token: '',
+      userInfo: null,
+      ensureLogin: async () => {
+        coldLoginCalls += 1
+        return true
+      },
+    },
+  })
+  await coldGuest.state.finish()
+  assert.equal(coldLoginCalls, 1)
+  assert.deepEqual(coldGuest.nav, ['/pages/home/index'])
+
+  // H5 未登录仍进入账号密码登录页，不触发静默登录
+  let h5LoginCalls = 0
+  const h5Guest = createHarness('pages/welcome/index.vue', {
+    store: {
+      token: '',
+      userInfo: null,
+      ensureLogin: async () => {
+        h5LoginCalls += 1
+        return true
+      },
+    },
+    deps: { '@/utils/platform': { IS_H5: true } },
+  })
+  await h5Guest.state.finish()
+  assert.equal(h5LoginCalls, 0)
+  assert.deepEqual(h5Guest.nav, ['/pages/login/index?returnTab=home'])
 
   const authed = createHarness('pages/welcome/index.vue', { store: { token: 'signed-in', userInfo: null } })
-  authed.state.finish()
+  await authed.state.finish()
   assert.equal(authed.writes.diting_onboarded_v1, true)
   assert.deepEqual(authed.nav, ['back'])
 
   // 已登录且冷启动直接落在引导页时没有上一页，回首页兜底
   const coldAuthed = createHarness('pages/welcome/index.vue', { pages: [{}], store: { token: 'signed-in', userInfo: null } })
-  coldAuthed.state.finish()
+  await coldAuthed.state.finish()
   assert.deepEqual(coldAuthed.nav, ['/pages/home/index'])
 })
 
-test('引导页只做教学：不请求接口、不写登录态', () => {
-  const h = createHarness('pages/welcome/index.vue')
+test('引导页只做教学：教程中不请求接口、不写登录态；完成才静默登录', () => {
+  let loginCalls = 0
+  const h = createHarness('pages/welcome/index.vue', {
+    store: {
+      token: '',
+      userInfo: null,
+      ensureLogin: async () => {
+        loginCalls += 1
+        return true
+      },
+    },
+  })
   assert.doesNotMatch(h.source, /@\/api\//)
-  assert.doesNotMatch(h.source, /diting_token|setToken|ensureLogin/)
+  assert.doesNotMatch(h.source, /diting_token|setToken/)
   h.state.next()
+  assert.equal(loginCalls, 0)
   assert.deepEqual(h.nav, [])
 })
 
@@ -229,11 +285,44 @@ test('安心页保留重看入口，引导页已注册路由', () => {
   about.state.openGuide()
   assert.deepEqual(about.nav, ['/pages/welcome/index'])
 
-  const pages = JSON.parse(fs.readFileSync(path.join(SRC, 'pages.json'), 'utf8'))
+  const pages = JSON.parse(fs.readFileSync(path.join(SRC, 'pages.json'), 'utf8').replace(/^\s*\/\/.*$/gm, ''))
   const welcome = pages.pages.find(page => page.path === 'pages/welcome/index')
   assert.ok(welcome, 'pages.json 未注册引导页')
   assert.equal(welcome.style.navigationStyle, 'custom')
   // 冷启动第一屏是授权页，首页紧随其后：引导页不能抢首位，否则冷启动直接进引导
   assert.equal(pages.pages[0].path, 'pages/consent/index')
   assert.equal(pages.pages[1].path, 'pages/home/index')
+})
+
+test('安心页未登录点立即登录：小程序直接静默微信登录，H5 跳账号密码登录页', async () => {
+  let loginCalls = 0
+  const about = createHarness('pages/about/index.vue', {
+    store: {
+      token: '',
+      userInfo: null,
+      ensureLogin: async () => {
+        loginCalls += 1
+        return true
+      },
+    },
+  })
+  await about.state.openLogin()
+  assert.equal(loginCalls, 1)
+  assert.deepEqual(about.nav, [])
+
+  let h5LoginCalls = 0
+  const aboutH5 = createHarness('pages/about/index.vue', {
+    store: {
+      token: '',
+      userInfo: null,
+      ensureLogin: async () => {
+        h5LoginCalls += 1
+        return true
+      },
+    },
+    deps: { '@/utils/platform': { IS_H5: true } },
+  })
+  await aboutH5.state.openLogin()
+  assert.equal(h5LoginCalls, 0)
+  assert.deepEqual(aboutH5.nav, ['/pages/login/index?returnTab=about'])
 })

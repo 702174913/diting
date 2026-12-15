@@ -1,8 +1,9 @@
 /**
  * 认证接口（新后端 /api/client/auth/** 与 /api/client/user/**）。
+ * 账号密码登录/注册仅 H5 使用；微信小程序使用 /api/client/auth/wechat-login。
  * 登录与注册为公共接口（无需 Bearer）；JWT 有效期 7200 秒，过期后重新登录。
  */
-import { ApiError, request } from './request'
+import { request } from './request'
 import type { LoginData, LoginResult, UserInfo, UserResponse } from '@/types/api'
 import { clearInviteCode, getInviteCode } from '@/utils/referral'
 
@@ -26,6 +27,24 @@ export async function loginByPassword(username: string, password: string): Promi
     method: 'POST',
     token: '',
     data: { username, password },
+  })
+  return { token: data.token, userInfo: toUserInfo(data.user), isNewUser: false }
+}
+
+/**
+ * 微信小程序登录：POST /api/client/auth/wechat-login。
+ * code 为 wx.login 临时凭证；首次登录由服务端自动建号，inviteCode 仅在首次登录时绑定邀请关系。
+ * 返回结构与账号密码登录一致（LoginResponse）。
+ */
+export async function loginByWechat(code: string, inviteCode?: string): Promise<LoginResult> {
+  const data = await request<LoginData>({
+    url: '/api/client/auth/wechat-login',
+    method: 'POST',
+    token: '',
+    data: {
+      code,
+      inviteCode: inviteCode?.trim() || undefined,
+    },
   })
   return { token: data.token, userInfo: toUserInfo(data.user), isNewUser: false }
 }
@@ -66,10 +85,6 @@ export async function registerAccount(
   // 注册成功后直接用同一组凭据登录，拿到 JWT 与完整用户信息
   const login = await loginByPassword(username, password)
   return { token: login.token, userInfo: toUserInfo(user), isNewUser: true }
-}
-
-export function bindWechat(_code?: string, _token?: string): Promise<UserInfo> {
-  return Promise.reject(new ApiError(501, '当前服务暂不支持绑定微信'))
 }
 
 /** 当前用户：GET /api/client/user/me */

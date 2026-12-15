@@ -1,5 +1,8 @@
 <script setup lang="ts">
-/** 账号入口；注册须显式阅读协议并勾选同意，不存储密码。 */
+/**
+ * H5 账号入口：账号密码登录/注册，注册须显式阅读协议并勾选同意，不存储密码。
+ * 微信小程序不展示登录页，走 store.ensureLogin() 静默微信登录。
+ */
 import { onMounted, ref } from 'vue'
 import { fetchAgreementVersions, fetchAgreements } from '@/api/agreement'
 import type { AgreementItem } from '@/api/agreement'

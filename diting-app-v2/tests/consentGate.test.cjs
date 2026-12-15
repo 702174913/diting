@@ -85,6 +85,7 @@ function pageHarness(rel, options = {}) {
     '@/utils/referral': { captureParentUserId() {} },
     '@/utils/share': { useShareContent: () => () => ({}) },
     '@/utils/h5Auth': { requireH5Login: () => true },
+    '@/utils/platform': options.platform ?? { IS_H5: false },
     '@/utils/pointsCost': { estimateQcCost: () => null },
     // 首页的首次引导与本文件无关：按「已看过」处理，避免抢在门禁断言之前跳页
     '@/utils/onboard': { hasOnboarded: () => true },
@@ -162,35 +163,100 @@ test('授权页列出协议清单，同意与不同意都放行离开', async ()
   assert.deepEqual(second.nav, ['back'])
 })
 
-test('已看过引导且未登录时同意条款直接跳登录；已登录或未看过引导则进首页', async () => {
-  // 已看过引导 + 未登录（冷启动）→ 直接进登录页
+test('已看过引导且未登录时：小程序同意条款后静默登录，H5 仍跳账号密码登录页', async () => {
+  // 小程序：已看过引导 + 未登录（冷启动）→ 静默微信登录（自动带邀请码）后进首页
+  let guestLoginCalls = 0
   const onboardedGuest = pageHarness('pages/consent/index.vue', {
+    store: {
+      token: '',
+      userInfo: null,
+      consentRequired: false,
+      setLogin() {},
+      ensureLogin: async () => {
+        guestLoginCalls += 1
+        return true
+      },
+    },
     deps: { '@/utils/onboard': { hasOnboarded: () => true } },
   })
   await onboardedGuest.hooks.onLoad({})
   await onboardedGuest.state.agree()
-  assert.deepEqual(onboardedGuest.nav, ['/pages/login/index?returnTab=home'])
+  assert.equal(guestLoginCalls, 1)
+  assert.deepEqual(onboardedGuest.nav, ['/pages/home/index'])
 
-  // 从上传页被拦回 + 已看过引导 + 未登录 → 登录后回上传页
+  // 小程序：从上传页被拦回 + 已看过引导 + 未登录 → 静默登录后回上传页
+  let uploadLoginCalls = 0
   const fromUpload = pageHarness('pages/consent/index.vue', {
     pages: [{ route: 'pages/upload/index' }, { route: 'pages/consent/index' }],
+    store: {
+      token: '',
+      userInfo: null,
+      consentRequired: false,
+      setLogin() {},
+      ensureLogin: async () => {
+        uploadLoginCalls += 1
+        return true
+      },
+    },
     deps: { '@/utils/onboard': { hasOnboarded: () => true } },
   })
   await fromUpload.hooks.onLoad({})
   await fromUpload.state.agree()
-  assert.deepEqual(fromUpload.nav, ['/pages/login/index?returnTab=upload'])
+  assert.equal(uploadLoginCalls, 1)
+  assert.deepEqual(fromUpload.nav, ['back'])
 
-  // 已有登录态：直接进首页
+  // 小程序：已有登录态也走 ensureLogin（有效 token 时内部直接返回，过期 token 会静默重登）
+  let signedInLoginCalls = 0
   const signedIn = pageHarness('pages/consent/index.vue', {
-    store: { token: 'existing', userInfo: null, consentRequired: false, setLogin() {}, ensureLogin: async () => true },
+    store: {
+      token: 'existing',
+      userInfo: null,
+      consentRequired: false,
+      setLogin() {},
+      ensureLogin: async () => {
+        signedInLoginCalls += 1
+        return true
+      },
+    },
     deps: { '@/utils/onboard': { hasOnboarded: () => true } },
   })
   await signedIn.hooks.onLoad({})
   await signedIn.state.agree()
+  assert.equal(signedInLoginCalls, 1)
   assert.deepEqual(signedIn.nav, ['/pages/home/index'])
+
+  // H5：已看过引导 + 未登录仍进入账号密码登录页，不走静默登录
+  let h5LoginCalls = 0
+  const h5Guest = pageHarness('pages/consent/index.vue', {
+    platform: { IS_H5: true },
+    store: {
+      token: '',
+      userInfo: null,
+      consentRequired: false,
+      setLogin() {},
+      ensureLogin: async () => {
+        h5LoginCalls += 1
+        return true
+      },
+    },
+    deps: { '@/utils/onboard': { hasOnboarded: () => true } },
+  })
+  await h5Guest.hooks.onLoad({})
+  await h5Guest.state.agree()
+  assert.equal(h5LoginCalls, 0)
+  assert.deepEqual(h5Guest.nav, ['/pages/login/index?returnTab=home'])
+
+  const h5FromUpload = pageHarness('pages/consent/index.vue', {
+    platform: { IS_H5: true },
+    pages: [{ route: 'pages/upload/index' }, { route: 'pages/consent/index' }],
+    deps: { '@/utils/onboard': { hasOnboarded: () => true } },
+  })
+  await h5FromUpload.hooks.onLoad({})
+  await h5FromUpload.state.agree()
+  assert.deepEqual(h5FromUpload.nav, ['/pages/login/index?returnTab=upload'])
 })
 
-test('未登录同意后也放行；登录失败不再阻塞授权', async () => {
+test('未登录同意后也放行；静默登录失败不阻塞授权', async () => {
   // 授权与登录解耦：同意动作不会因为登录不可用而把人留在授权页
   const failed = pageHarness('pages/consent/index.vue', {
     store: { token: '', userInfo: null, consentRequired: false, setLogin() {}, ensureLogin: async () => false },
@@ -199,6 +265,15 @@ test('未登录同意后也放行；登录失败不再阻塞授权', async () =>
   await failed.hooks.onLoad({})
   await failed.state.agree()
   assert.deepEqual(failed.nav, ['/pages/home/index'])
+
+  // 已看过引导但静默登录失败：提示后仍放行到首页
+  const failedOnboarded = pageHarness('pages/consent/index.vue', {
+    store: { token: '', userInfo: null, consentRequired: false, setLogin() {}, ensureLogin: async () => false },
+    deps: { '@/utils/onboard': { hasOnboarded: () => true } },
+  })
+  await failedOnboarded.hooks.onLoad({})
+  await failedOnboarded.state.agree()
+  assert.deepEqual(failedOnboarded.nav, ['/pages/home/index'])
 })
 
 test('协议来自接口，数量不写死', async () => {
@@ -217,7 +292,7 @@ test('协议来自接口，数量不写死', async () => {
 })
 
 test('授权页是冷启动第一屏', () => {
-  const pages = JSON.parse(fs.readFileSync(path.join(SRC, 'pages.json'), 'utf8'))
+  const pages = JSON.parse(fs.readFileSync(path.join(SRC, 'pages.json'), 'utf8').replace(/^\s*\/\/.*$/gm, ''))
   assert.equal(pages.pages[0].path, 'pages/consent/index')
   assert.equal(pages.pages[1].path, 'pages/home/index')
 })

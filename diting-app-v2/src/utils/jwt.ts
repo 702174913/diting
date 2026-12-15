@@ -26,6 +26,31 @@ function base64Decode(input: string): string {
   return output
 }
 
+/** 读取 JWT 的 exp（秒）；解析失败或没有 exp 时返回 null */
+function decodeJwtExp(token: string): number | null {
+  try {
+    const payload = token.split('.')[1]
+    if (!payload) {
+      return null
+    }
+    const claims = JSON.parse(base64Decode(payload)) as { exp?: unknown }
+    const exp = typeof claims.exp === 'string' ? Number(claims.exp) : claims.exp
+    return typeof exp === 'number' && Number.isFinite(exp) ? exp : null
+  }
+  catch {
+    return null
+  }
+}
+
+/** 本地登录态是否已过期；缺少 exp 或无法解析时返回 false，交给服务端 401 判定 */
+export function isJwtExpired(token: string, nowMs = Date.now()): boolean {
+  const exp = decodeJwtExp(token)
+  if (exp === null) {
+    return false
+  }
+  return nowMs >= exp * 1000
+}
+
 /** 解析失败或没有 user_id 时返回 null，调用方据此提示重新登录 */
 export function decodeJwtUserId(token: string): number | null {
   try {

@@ -1,9 +1,11 @@
+import { isJwtExpired } from '@/utils/jwt'
+
 export type ReturnTab = 'home' | 'upload' | 'history' | 'about'
 
-/** H5 未登录时直接进入账号页；小程序继续使用原有微信登录流程。 */
+/** H5 未登录或登录已过期时进入账号密码登录页；小程序走静默微信登录（store.ensureLogin）。 */
 export function requireH5Login(token: string, returnTab: ReturnTab, resumePath?: string): boolean {
   // #ifdef H5
-  if (!token) {
+  if (!token || isJwtExpired(token)) {
     if (getCurrentPages().at(-1)?.route !== 'pages/login/index') {
       const resume = resumePath ? `&resume=${resumePath}` : ''
       uni.navigateTo({ url: `/pages/login/index?returnTab=${returnTab}${resume}` })

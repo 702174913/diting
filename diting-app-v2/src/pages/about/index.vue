@@ -14,6 +14,7 @@ import { messageOf } from '@/utils/errors'
 import { formatDateTime } from '@/utils/format'
 import { useUserStore } from '@/stores/user'
 import { requireH5Login } from '@/utils/h5Auth'
+import { IS_H5 } from '@/utils/platform'
 import { getDeletionReceipt } from '@/utils/deletionReceipt'
 import { useShareContent } from '@/utils/share'
 import { checkin, fetchPoints } from '@/api/points'
@@ -25,6 +26,7 @@ const userStore = useUserStore()
 const points = ref<PointsSummary | null>(null)
 const invite = ref<InviteSummary | null>(null)
 const checkingIn = ref(false)
+const loggingIn = ref(false)
 const txVisible = ref(false)
 const accountSheetVisible = ref(false)
 const accountSheetMode = ref<'profile' | 'password'>('profile')
@@ -232,8 +234,31 @@ function handleProfileUpdated(updated: UserInfo) {
   uni.showToast({ title: '资料已保存', icon: 'none' })
 }
 
-function openLogin() {
-  uni.navigateTo({ url: '/pages/login/index?returnTab=about' })
+async function openLogin() {
+  if (IS_H5) {
+    // #ifdef H5
+    uni.navigateTo({ url: '/pages/login/index?returnTab=about' })
+    // #endif
+    return
+  }
+  if (loggingIn.value) {
+    return
+  }
+  loggingIn.value = true
+  try {
+    const signed = await userStore.ensureLogin()
+    if (!signed) {
+      uni.showToast({ title: '微信登录失败，请稍后重试', icon: 'none' })
+      return
+    }
+    void loadPoints().catch(() => {})
+  }
+  catch (error) {
+    uni.showToast({ title: messageOf(error), icon: 'none' })
+  }
+  finally {
+    loggingIn.value = false
+  }
 }
 
 function handlePasswordChanged() {
@@ -245,6 +270,15 @@ function handlePasswordChanged() {
   openLogin()
 }
 
+function logoutHint(): string {
+  // #ifdef H5
+  return '退出后需要重新输入账号密码登录，确定退出吗？'
+  // #endif
+  // #ifndef H5
+  return '退出后需要重新登录，确定退出吗？'
+  // #endif
+}
+
 function confirmLogout() {
   if (!userStore.token) {
     return
@@ -254,7 +288,10 @@ function confirmLogout() {
     points.value = null
     invite.value = null
     uni.showToast({ title: '已退出登录', icon: 'none' })
-    openLogin()
+    // H5 去账号密码登录页；小程序退出后留在当前页展示未登录状态，避免静默登录立刻把人又登回去
+    if (IS_H5) {
+      void openLogin()
+    }
   }
   if (typeof uni?.showModal !== 'function') {
     doLogout()
@@ -262,7 +299,7 @@ function confirmLogout() {
   }
   uni.showModal({
     title: '退出登录',
-    content: '退出后需要重新输入账号密码登录，确定退出吗？',
+    content: logoutHint(),
     confirmText: '退出',
     cancelText: '取消',
     success: (res) => {
@@ -317,20 +354,35 @@ onShow(() => {
         <view class="action-chip" role="button" tabindex="0" @click="openAccountSheet('profile')">
           <text class="action-chip-t">修改个人资料</text>
         </view>
+        <!-- #ifdef H5 -->
         <view class="action-chip" role="button" tabindex="0" @click="openAccountSheet('password')">
           <text class="action-chip-t">修改密码</text>
         </view>
+        <!-- #endif -->
       </view>
     </view>
 
     <view v-else class="top-card guest-card">
       <view class="guest-head">
+        <!-- #ifdef H5 -->
         <text class="guest-title">登录 / 注册账号</text>
         <text class="guest-sub">登录后可管理积分余额、每日签到与好友邀请奖励</text>
+        <!-- #endif -->
+        <!-- #ifndef H5 -->
+        <text class="guest-title">微信登录</text>
+        <text class="guest-sub">微信登录后可管理积分余额、每日签到与好友邀请奖励</text>
+        <!-- #endif -->
       </view>
+      <!-- #ifdef H5 -->
       <button class="btn btn-main btn-block guest-btn" @click="openLogin">
         立即登录或注册
       </button>
+      <!-- #endif -->
+      <!-- #ifndef H5 -->
+      <button class="btn btn-main btn-block guest-btn" :disabled="loggingIn" @click="openLogin">
+        {{ loggingIn ? '登录中…' : '立即登录' }}
+      </button>
+      <!-- #endif -->
     </view>
 
     <!-- 顶部：我的积分 -->

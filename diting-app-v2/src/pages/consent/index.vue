@@ -5,7 +5,8 @@
  * 协议清单来自公共接口 `GET /api/legal/{key}`，后端增删一份，这里跟着变，
  * 前端不写死数量；接口不可用时用同一份兜底清单。
  *
- * 同意 → 若已看过引导且未登录，直接跳登录页；否则进首页（未看过引导时由首页进引导页）。
+ * 同意 → 若已看过引导：H5 未登录跳账号密码登录页，小程序静默微信登录（自动带邀请码）；
+ * 未看过引导则进首页（由首页进引导页，教程结束后小程序静默登录）。
  * 不同意 → 也能进首页浏览，但上传等入口会再引导回本页。
  */
 import { onLoad, onShareAppMessage } from '@dcloudio/uni-app'
@@ -17,6 +18,7 @@ import { useUserStore } from '@/stores/user'
 import { markAgreed, markDeclined } from '@/utils/consentGate'
 import type { ReturnTab } from '@/utils/h5Auth'
 import { hasOnboarded } from '@/utils/onboard'
+import { IS_H5 } from '@/utils/platform'
 import { captureParentUserId } from '@/utils/referral'
 import { useShareContent } from '@/utils/share'
 
@@ -74,12 +76,29 @@ async function agree() {
   }
   busy.value = true
   markAgreed()
-  busy.value = false
-  if (hasOnboarded() && !userStore.token) {
-    uni.redirectTo({ url: `/pages/login/index?returnTab=${returnTabFromCaller()}` })
-    return
+  try {
+    if (hasOnboarded()) {
+      if (IS_H5) {
+        if (!userStore.token) {
+          // #ifdef H5
+          uni.redirectTo({ url: `/pages/login/index?returnTab=${returnTabFromCaller()}` })
+          // #endif
+          return
+        }
+      }
+      else {
+        // 小程序：无登录态或登录已过期时直接静默微信登录，并自动带上本地邀请码
+        const signed = await userStore.ensureLogin()
+        if (!signed) {
+          uni.showToast({ title: '微信登录失败，请稍后重试', icon: 'none' })
+        }
+      }
+    }
+    leave()
   }
-  leave()
+  finally {
+    busy.value = false
+  }
 }
 
 function decline() {

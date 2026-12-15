@@ -97,6 +97,47 @@ test('登录为 JSON 请求且不带 Bearer，其他请求用 Authorization 头�
   assert.equal(c.calls[1].withCredentials, false)
 })
 
+test('微信登录走 /api/client/auth/wechat-login：公共接口、只带 code 与选填 inviteCode', async () => {
+  const c = client({
+    respond: () => ({
+      code: 0,
+      message: 'ok',
+      data: {
+        token: 'wx-jwt',
+        tokenType: 'Bearer',
+        expiresIn: 7200,
+        user: { id: 7, username: 'wx_abc123', nickname: '微信用户', pointsBalance: 10, inviteCode: 'DW3PTC4V' },
+      },
+    }),
+  })
+  const auth = c.load('@/api/auth')
+  const result = await auth.loginByWechat('081xYz000abcde1', ' DW3PTC4V ')
+  assert.equal(c.calls[0].url, 'http://127.0.0.1:8080/api/client/auth/wechat-login')
+  assert.equal(c.calls[0].method, 'POST')
+  assert.deepEqual(plain(c.calls[0].data), { code: '081xYz000abcde1', inviteCode: 'DW3PTC4V' })
+  assert.equal(c.calls[0].header.Authorization, undefined)
+  assert.equal(result.token, 'wx-jwt')
+  assert.equal(result.userInfo.username, 'wx_abc123')
+  assert.equal(result.userInfo.inviteCode, 'DW3PTC4V')
+
+  // 不传邀请码时请求体只保留 code
+  await auth.loginByWechat('code2')
+  assert.deepEqual(plain(c.calls[1].data), { code: 'code2' })
+})
+
+test('微信登录邀请码无效返回 400 原文提示且不清本地归因', async () => {
+  const c = client({
+    storage: { diting_invite_code: 'BADCODE1' },
+    respond: () => ({ code: 400, message: '邀请码无效', data: null }),
+    httpStatus: 400,
+  })
+  await assert.rejects(
+    c.load('@/api/auth').loginByWechat('code', 'BADCODE1'),
+    error => error.code === 400 && error.message === '邀请码无效',
+  )
+  assert.equal(c.storage.diting_invite_code, 'BADCODE1')
+})
+
 test('注册带邀请码并在成功后清除归因', async () => {
   const c = client({
     storage: { diting_invite_code: 'DW3PTC4V' },

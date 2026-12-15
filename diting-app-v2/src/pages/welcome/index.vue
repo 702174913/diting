@@ -2,15 +2,16 @@
 /**
  * 首次使用引导：三步讲清「交出录音 → 逐句判读 → 拿到记录」。
  *
- * 只做教学：不发请求、不写登录态、不收集任何信息。
- * 跳过与看完等价（都只是记「介绍过了」），不替用户同意任何事——
- * 上传前的 ConsentSheet 与协议页仍然是必经环节，这里不越位。
+ * 教程过程只做教学、不收集信息；跳过与看完等价（都只记「介绍过了」）。
+ * 结束时：小程序直接静默微信登录（自动带邀请码），H5 未登录则去账号密码登录页。
+ * 上传前的 ConsentSheet 与协议页仍然是必经环节。
  */
 import { onShareAppMessage } from '@dcloudio/uni-app'
 import { computed, ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
 import GuideScreen from '@/components/GuideScreen.vue'
 import { markOnboarded } from '@/utils/onboard'
+import { IS_H5 } from '@/utils/platform'
 import { useUserStore } from '@/stores/user'
 import { useShareContent } from '@/utils/share'
 
@@ -43,18 +44,28 @@ function onChange(event: { detail: { current: number } }) {
 
 function next() {
   if (isLast.value) {
-    finish()
+    void finish()
     return
   }
   current.value += 1
 }
 
-/** 记住「已介绍」：未登录直接进入登录页，已登录则回到来处 */
-function finish() {
+/** 记住「已介绍」：小程序静默登录，H5 未登录进入账号密码登录页，已登录/登录后回到来处 */
+async function finish() {
   markOnboarded()
   if (!userStore.token) {
-    uni.redirectTo({ url: '/pages/login/index?returnTab=home' })
-    return
+    if (IS_H5) {
+      // #ifdef H5
+      uni.redirectTo({ url: '/pages/login/index?returnTab=home' })
+      // #endif
+      return
+    }
+    try {
+      await userStore.ensureLogin()
+    }
+    catch {
+      // 静默登录失败不阻断进入首页，后续功能入口会再次尝试登录
+    }
   }
   if (getCurrentPages().length > 1) {
     uni.navigateBack()
