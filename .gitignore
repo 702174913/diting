@@ -35,3 +35,10 @@ diting.env
 # ── 系统与编辑器 ──
 .DS_Store
 *.log
+
+# 微信开发者工具运行时产物
+cert.pem
+dlog/
+uplog/
+host/
+logfile.txt
