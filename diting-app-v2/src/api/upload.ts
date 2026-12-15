@@ -134,7 +134,8 @@ async function uploadImagesInMp(
       })
     })
     const type = file.type || 'application/octet-stream'
-    chunks.push(encodeUtf8(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${file.name}"\r\nContent-Type: ${type}\r\n\r\n`))
+    const safeName = file.name.replace(/["\r\n]/g, '_')
+    chunks.push(encodeUtf8(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${safeName}"\r\nContent-Type: ${type}\r\n\r\n`))
     chunks.push(bytes)
     chunks.push(encodeUtf8('\r\n'))
   }

@@ -11,6 +11,8 @@ function toUserInfo(user: UserResponse): UserInfo {
     id: user.id,
     username: user.username,
     nickname: user.nickname,
+    phone: user.phone || '',
+    email: user.email || '',
     hasPassword: true,
     hasWechat: false,
     pointsBalance: user.pointsBalance,
@@ -28,6 +30,12 @@ export async function loginByPassword(username: string, password: string): Promi
   return { token: data.token, userInfo: toUserInfo(data.user), isNewUser: false }
 }
 
+export interface RegisterExtras {
+  phone?: string
+  email?: string
+  inviteCode?: string
+}
+
 /** 注册成功返回 UserResponse（HTTP 201）；带邀请码时绑定邀请关系 */
 export async function registerAccount(
   username: string,
@@ -35,8 +43,11 @@ export async function registerAccount(
   _agreed: boolean,
   _seenVersions: Record<string, unknown>,
   nickname = '',
+  extras?: RegisterExtras,
 ): Promise<LoginResult> {
-  const inviteCode = getInviteCode()
+  const inviteCode = extras?.inviteCode?.trim() || getInviteCode()
+  const phone = extras?.phone?.trim() || ''
+  const email = extras?.email?.trim() || ''
   const user = await request<UserResponse>({
     url: '/api/client/auth/register',
     method: 'POST',
@@ -45,6 +56,8 @@ export async function registerAccount(
       username,
       password,
       nickname: nickname || undefined,
+      phone: phone || undefined,
+      email: email || undefined,
       inviteCode: inviteCode || undefined,
     },
   })

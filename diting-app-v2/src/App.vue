@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { onHide, onLaunch, onShow } from '@dcloudio/uni-app'
+import { useUserStore } from '@/stores/user'
 import { captureParentUserId } from '@/utils/referral'
 
 onLaunch((options) => {
   // 分享进入时先接住邀请码，注册时作为 inviteCode 提交后端
   captureParentUserId(options?.query)
+  // 冷启动已有本地登录态时预拉用户信息，确保分享能带上本人的 inviteCode
+  const userStore = useUserStore()
+  if (userStore.token && !userStore.userInfo) {
+    void userStore.loadUserInfo().catch(() => {})
+  }
 })
 
 onShow(() => {

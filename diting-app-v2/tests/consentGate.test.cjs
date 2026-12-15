@@ -85,6 +85,7 @@ function pageHarness(rel, options = {}) {
     '@/utils/referral': { captureParentUserId() {} },
     '@/utils/share': { useShareContent: () => () => ({}) },
     '@/utils/h5Auth': { requireH5Login: () => true },
+    '@/utils/pointsCost': { estimateQcCost: () => null },
     // 首页的首次引导与本文件无关：按「已看过」处理，避免抢在门禁断言之前跳页
     '@/utils/onboard': { hasOnboarded: () => true },
     '@/api/record': { fetchTaskList: async () => ({ items: [], total: 0 }) },

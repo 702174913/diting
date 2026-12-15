@@ -14,6 +14,7 @@ import type {
   AssetItem,
   DeletionStatus,
   MatchItem,
+  MatchQuote,
   Paged,
   QcAnalysisSummaryResponse,
   ReportDetail,
@@ -190,21 +191,64 @@ function speakerLabelOf(speakerId: string | number | null | undefined): string {
   return speakerId === null || speakerId === undefined || speakerId === '' ? '未知' : String(speakerId)
 }
 
+function resolveMatchedQuotes(
+  finding: ViolationLike,
+  segments: { speakerId: string, text: string }[],
+  ocrText: string,
+): { source: 'AUDIO' | 'IMAGE', quotes: MatchQuote[] } {
+  if (segments.length > 0) {
+    const indices = new Set<number>()
+    for (const raw of finding.segments ?? []) {
+      if (Number.isInteger(raw) && raw >= 0 && raw < segments.length) {
+        indices.add(raw)
+      }
+    }
+    // 部分规则未带 segments 索引时，回退到按证据原文在分段里匹配完整句子
+    if (indices.size === 0 && finding.source !== '弹框') {
+      const needles = finding.evidenceList.filter(Boolean)
+      if (needles.length > 0) {
+        segments.forEach((seg, idx) => {
+          if (seg.text && needles.some(needle => seg.text.includes(needle))) {
+            indices.add(idx)
+          }
+        })
+      }
+    }
+    const quotes = Array.from(indices)
+      .sort((a, b) => a - b)
+      .map((idx): MatchQuote => ({
+        speaker: speakerLabelOf(segments[idx]?.speakerId),
+        text: (segments[idx]?.text ?? '').trim(),
+      }))
+      .filter(quote => Boolean(quote.text))
+    if (quotes.length > 0) {
+      return { source: 'AUDIO', quotes }
+    }
+  }
+  const trimmedOcr = ocrText.trim()
+  if (segments.length === 0 && trimmedOcr && finding.source !== '弹框') {
+    return {
+      source: 'IMAGE',
+      quotes: [{ speaker: '图片识别文字', text: trimmedOcr }],
+    }
+  }
+  return { source: 'AUDIO', quotes: [] }
+}
+
 function buildMatches(task: AnalyzeResponse): MatchItem[] {
   const findings = flattenFindings(task)
   const segments = task.transcriptSegments ?? []
+  const ocrText = task.ocrText ?? ''
   return findings.map((finding, index) => {
-    // 说话人取证据句里的第一个；弹框类没有分段则留空
-    const segmentIndex = finding.segments?.length ? finding.segments[0] : -1
-    const speaker = segmentIndex >= 0 && segmentIndex < segments.length
-      ? segments[segmentIndex]?.speakerId
-      : undefined
+    const { source, quotes } = resolveMatchedQuotes(finding, segments, ocrText)
+    const fallbackContent = finding.evidenceList[0] ?? finding.basis ?? finding.name
     return {
       id: index + 1,
-      source: 'AUDIO',
-      speaker: speakerLabelOf(speaker),
-      content: finding.evidenceList[0] ?? finding.basis ?? finding.name,
+      source,
+      speaker: quotes[0]?.speaker ?? '未知',
+      content: quotes.length > 0 ? quotes.map(q => q.text).join('\n') : fallbackContent,
       hitTexts: finding.evidenceList,
+      quotes: quotes.length > 0 ? quotes : undefined,
       rules: [{
         modelId: 0,
         serialNumber: finding.code,
@@ -393,13 +437,15 @@ export async function fetchExportPdfBytes(id: number, token: string): Promise<Ui
   if (startsWithPdf(bytes)) {
     return bytes
   }
+  let body: unknown
   try {
     const text = decodeURIComponent(Array.from(bytes, byte => `%${byte.toString(16).padStart(2, '0')}`).join(''))
-    unwrapEnvelope(JSON.parse(text), 200, token)
+    body = JSON.parse(text)
   }
   catch {
-    // 解析失败统一按非 PDF 处理
+    throw new ApiError(500, '导出接口未返回 PDF 文件')
   }
+  unwrapEnvelope(body, 200, token)
   throw new ApiError(500, '导出接口未返回 PDF 文件')
 }
 
@@ -505,6 +551,9 @@ export async function validateDownloadedPdf(filePath: string, statusCode: number
 }
 
 /* ---------- 删除 / 抹除（新后端未提供） ---------- */
+
+/** 服务端是否支持自助删除/全部抹除；未开放时前端隐藏入口，避免点击后再报 501 */
+export const DELETION_SUPPORTED = false
 
 export function deleteRecording(_id: number, _token: string): Promise<{ deletionJobId: number, status: string }> {
   return Promise.reject(new ApiError(501, '当前服务暂不支持删除记录'))

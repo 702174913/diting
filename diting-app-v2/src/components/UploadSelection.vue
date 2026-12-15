@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import ConsentSheet from '@/components/ConsentSheet.vue'
 import type { ChosenFile } from '@/utils/choose'
 import { MAX_IMAGES, isImage } from '@/utils/choose'
+import type { QcCostEstimate } from '@/utils/pointsCost'
 import markOrb from '@/static/icons/mark-orb.png'
 
 const props = defineProps<{
@@ -13,6 +14,7 @@ const props = defineProps<{
   pendingFiles: ChosenFile[]
   sheetVisible: boolean
   pendingSummary: string
+  costEstimate?: QcCostEstimate | null
 }>()
 const emit = defineEmits<{
   chooseAudio: []
@@ -67,7 +69,7 @@ const promises = [
         </button>
       </view>
       <text v-if="busy && uploadPercent !== null" class="muted up-caption">已上传 {{ uploadPercent }}%</text>
-      <text v-else class="muted up-caption">仅支持 MP3/M4A 音频、JPG/PNG 图片，单个文件不超过 10MB；录音最多一段，图片最多 {{ MAX_IMAGES }} 张</text>
+      <text v-else class="muted up-caption">支持 MP3/WAV/M4A 等音频（不超过 200MB）、JPG/PNG 等图片（单张不超过 10MB）；录音最多一段，图片最多 {{ MAX_IMAGES }} 张</text>
 
       <view v-if="pendingFiles.length" class="picked">
         <view v-for="file in pendingFiles" :key="file.path" class="picked-row">
@@ -102,6 +104,7 @@ const promises = [
     <ConsentSheet
       :visible="sheetVisible"
       :filename="pendingSummary"
+      :cost-estimate="costEstimate"
       @confirm="emit('confirm')"
       @cancel="emit('cancel')"
     />

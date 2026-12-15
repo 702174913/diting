@@ -44,6 +44,16 @@ function uploadHarness(options = {}) {
     ...options.uni,
   }
   const survey = loadUtil('utils/survey.ts')
+  const chooseStub = {
+    MAX_IMAGES: 9,
+    isImage: file => /\.(png|jpe?g|webp)$/i.test(file.name),
+    chooseAudioFile: async () => null,
+    chooseImages: async () => [],
+    releaseChosenFile() {},
+  }
+  const pointsCost = loadUtil('utils/pointsCost.ts', {
+    require: name => (name === '@/utils/choose' ? chooseStub : {}),
+  })
   const deps = {
     'vue': { ...vue, onUnmounted: () => {} },
     '@dcloudio/uni-app': { onHide: () => {}, onLoad: () => {}, onShow: () => {}, onShareAppMessage: () => {} },
@@ -61,13 +71,8 @@ function uploadHarness(options = {}) {
     '@/utils/audioDuration': { readAudioDurationMs: async () => 60_000 },
     '@/utils/errors': { messageOf: () => '出错了' },
     '@/stores/user': { useUserStore: () => ({ token: 'test-token', userInfo: { id: 2 }, ensureLogin: async () => true }) },
-    '@/utils/choose': {
-      MAX_IMAGES: 9,
-      isImage: file => /\.(png|jpe?g|webp)$/i.test(file.name),
-      chooseAudioFile: async () => null,
-      chooseImages: async () => [],
-      releaseChosenFile() {},
-    },
+    '@/utils/choose': chooseStub,
+    '@/utils/pointsCost': pointsCost,
     '@/utils/h5Auth': { requireH5Login: () => true },
     '@/utils/consentGate': { hasFullAccess: () => true },
     '@/utils/share': { useShareContent: () => () => ({}) },

@@ -32,6 +32,8 @@ import type { SurveyPicks, SurveyQuestion } from '@/utils/survey'
 import { toPopupAnswers } from '@/utils/survey'
 import { useShareContent } from '@/utils/share'
 import { fetchPoints } from '@/api/points'
+import type { PointsSummary } from '@/types/api'
+import { estimateQcCost } from '@/utils/pointsCost'
 
 const userStore = useUserStore()
 
@@ -172,12 +174,12 @@ async function chooseImageFiles() {
   }
 }
 
-/** 录音本地预检：未知时长拒绝（上传前还要过服务端时长校验，避免白传一次） */
+/** 录音本地预检：能解析出明确超长时先拦；解析不出（返回 null，如 WAV/AAC/分片/iCloud）放行交给服务端复核 */
 async function checkAudioLimit(file: ChosenFile) {
   try {
     const duration = file.durationMs ?? await readAudioDurationMs(file)
     if (duration === null || !Number.isFinite(duration) || duration <= 0) {
-      throw new Error('无法读取录音时长，请换一个受支持的录音文件后重试')
+      return true
     }
     file.durationMs = duration
     if (duration > MAX_AUDIO_SECONDS * 1000) {
@@ -210,6 +212,27 @@ function removeFile(path: string) {
 const surveyVisible = ref(false)
 const surveyAnswers = ref<SurveyPicks>({})
 const surveyQuestions = ref<SurveyQuestion[]>([])
+const pointsSummary = ref<PointsSummary | null>(null)
+
+/** 本次提交的预计积分消耗（拿到积分概览后实时随待传文件重算） */
+const costEstimate = computed(() => {
+  if (!pointsSummary.value || pendingFiles.value.length === 0) {
+    return null
+  }
+  return estimateQcCost(pendingFiles.value, pointsSummary.value)
+})
+
+async function refreshPoints(token: string) {
+  if (!token) {
+    return
+  }
+  try {
+    pointsSummary.value = await fetchPoints(token)
+  }
+  catch {
+    // 积分概览拉不到时不阻断流程，提交时由服务端最终校验
+  }
+}
 
 async function openSurvey() {
   if (pendingFiles.value.length === 0 || !ensureConsent()) {
@@ -217,7 +240,11 @@ async function openSurvey() {
   }
   busy.value = true
   try {
-    surveyQuestions.value = await fetchSurveyQuestions(userStore.token)
+    const [questions] = await Promise.all([
+      fetchSurveyQuestions(userStore.token),
+      refreshPoints(userStore.token),
+    ])
+    surveyQuestions.value = questions
     surveyVisible.value = true
   }
   catch {
@@ -232,10 +259,13 @@ function pickAnswer(questionId: string, option: string) {
   surveyAnswers.value = { ...surveyAnswers.value, [questionId]: option }
 }
 
-/** 问卷提交后才进入同意弹层；取消同意不丢已选答案，回来还能看到。 */
+/** 问卷提交后才进入同意与积分确认弹层；取消不丢已选答案，回来还能看到。 */
 function submitSurvey() {
   surveyVisible.value = false
   sheetVisible.value = true
+  if (!pointsSummary.value && userStore.token) {
+    void refreshPoints(userStore.token)
+  }
 }
 
 async function confirmUpload() {
@@ -274,23 +304,18 @@ async function confirmUpload() {
     }
     let audioUploadId: number | undefined
     const imageUploadIds: number[] = []
-    const uploadedNames: string[] = []
     if (audio) {
       uploadStage.value = '上传录音…'
       const response = await uploadAudio(audio, token, (percent) => {
         uploadPercent.value = percent
       })
       audioUploadId = response.id
-      uploadedNames.push(audio.name)
     }
     if (images.length > 0) {
       uploadStage.value = '上传图片…'
       const responses = await uploadImages(images, token)
       responses.forEach((response) => {
         imageUploadIds.push(response.id)
-      })
-      images.forEach((file) => {
-        uploadedNames.push(file.name)
       })
     }
     if (!audioUploadId && imageUploadIds.length === 0) {
@@ -325,17 +350,10 @@ async function confirmUpload() {
 async function precheckPoints(files: ChosenFile[], token: string): Promise<boolean> {
   try {
     const points = await fetchPoints(token)
-    const audio = audioSelected.value
-    const imageCount = files.filter(isImage).length
-    let cost = 0
-    if (audio) {
-      const durationSec = audio.durationMs ? Math.ceil(audio.durationMs / 1000) : 0
-      const minutes = Math.ceil(durationSec / 60)
-      cost += Math.max(points.qcMinCharge ?? 0, minutes * (points.qcCostPerMinute ?? 0))
-    }
-    cost += imageCount * (points.ocrCostPerImage ?? 0)
-    if (cost > 0 && (points.balance ?? 0) < cost) {
-      uni.showToast({ title: `本次需要 ${cost} 积分，当前可用 ${points.balance}，签到可得 ${points.checkinReward} 分`, icon: 'none', duration: 3000 })
+    pointsSummary.value = points
+    const estimate = estimateQcCost(files, points)
+    if (estimate.insufficient) {
+      uni.showToast({ title: `本次需要 ${estimate.totalCost} 积分，当前可用 ${estimate.balance}，签到可得 ${estimate.checkinReward} 分`, icon: 'none', duration: 3000 })
       return false
     }
   }
@@ -395,6 +413,7 @@ onUnmounted(() => {
       :pending-files="pendingFiles"
       :pending-summary="pendingSummary"
       :sheet-visible="sheetVisible"
+      :cost-estimate="costEstimate"
       @choose-audio="chooseFile"
       @choose-images="chooseImageFiles"
       @remove-file="removeFile"

@@ -230,8 +230,45 @@ test('详情映射：转写分段成句子，违规证据在原文里点亮，�
   assert.equal(report.sentences[1].highlights.length, 0)
   assert.equal(report.matches[0].rules[0].serialNumber, 'A05')
   assert.equal(report.matches[0].rules[0].violationName, '未表明机构')
+  assert.equal(report.matches[0].content, '您好，我是XX委托的')
+  assert.deepEqual(plain(report.matches[0].quotes), [{ speaker: '1', text: '您好，我是XX委托的' }])
   assert.equal(report.rolesConfirmed, true)
   assert.deepEqual(plain(report.speakerMapping), [{ speakerId: 1, role: 'AGENT' }, { speakerId: 2, role: 'CUSTOMER' }])
+})
+
+test('问题 tab：多段命中和缺 segments 时均展示完整对话句并保留命中高亮', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: detail({
+    transcriptSegments: [
+      { speakerId: '2', text: '我们这边帮您办好分期了。' },
+      { speakerId: '1', text: '不确认就给我办了吗？' },
+      { speakerId: '2', text: '不尊重的话我们就直接上门去催收。' },
+    ],
+    qcResult: {
+      violations: [
+        {
+          code: 'A45', name: '未经同意办理分期', count: 2, layer: 'regex',
+          evidence: '办好分期', evidenceList: ['办好分期', '不确认就给我办'], score: 0.9, primary: true,
+          segments: [1, 0], status: 'violation', source: null, confidence: 0.9,
+        },
+        {
+          code: 'A63', name: '外访前未提前告知', count: 1, layer: 'anchor',
+          evidence: '直接上门', evidenceList: ['直接上门'], score: 0.95, primary: true,
+          segments: null, status: 'violation', source: null, confidence: 0.95,
+        },
+      ],
+      allHits: [], counts: { A45: 2, A63: 1 }, segments: 3,
+    },
+  }) }) })
+  const report = await c.load('@/api/record').fetchReport(12, c.token)
+  assert.equal(report.matches.length, 2)
+  assert.deepEqual(plain(report.matches[0].quotes), [
+    { speaker: '2', text: '我们这边帮您办好分期了。' },
+    { speaker: '1', text: '不确认就给我办了吗？' },
+  ])
+  assert.deepEqual(plain(report.matches[1].quotes), [
+    { speaker: '2', text: '不尊重的话我们就直接上门去催收。' },
+  ])
+  assert.equal(report.matches[1].content, '不尊重的话我们就直接上门去催收。')
 })
 
 test('等待确认说话人：needsSpeakerMapping 透传，未完成质检不发布', async () => {
@@ -493,7 +530,7 @@ test('法律条文是公共接口，不需要 Bearer；key 由固定清单收口
 /* ---------- 页面可编译 ---------- */
 
 test('本次修改的 Vue 组件和页面可独立编译，不执行全局 build/typecheck/lint', () => {
-  for (const relative of ['pages/upload/index.vue', 'pages/report/detail.vue', 'components/SentenceItem.vue', 'components/UploadSelection.vue', 'components/ReportExportActions.vue', 'components/AccountLoginSheet.vue', 'components/SurveySheet.vue', 'pages/about/index.vue', 'pages/consent/index.vue']) {
+  for (const relative of ['pages/upload/index.vue', 'pages/report/detail.vue', 'components/SentenceItem.vue', 'components/MatchCard.vue', 'components/UploadSelection.vue', 'components/ReportExportActions.vue', 'components/AccountLoginSheet.vue', 'components/SurveySheet.vue', 'pages/about/index.vue', 'pages/consent/index.vue']) {
     const filename = path.join(__dirname, '../src', relative)
     const { descriptor, errors } = parse(fs.readFileSync(filename, 'utf8'), { filename })
     assert.equal(errors.length, 0)

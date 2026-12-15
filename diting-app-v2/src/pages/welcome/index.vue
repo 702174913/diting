@@ -11,7 +11,10 @@ import { computed, ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
 import GuideScreen from '@/components/GuideScreen.vue'
 import { markOnboarded } from '@/utils/onboard'
+import { useUserStore } from '@/stores/user'
 import { useShareContent } from '@/utils/share'
+
+const userStore = useUserStore()
 
 // #ifdef MP-WEIXIN
 onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
@@ -46,9 +49,13 @@ function next() {
   current.value += 1
 }
 
-/** 记住「已介绍」，然后回到来处；直接冷启动进本页时回首页兜底 */
+/** 记住「已介绍」：未登录直接进入登录页，已登录则回到来处 */
 function finish() {
   markOnboarded()
+  if (!userStore.token) {
+    uni.redirectTo({ url: '/pages/login/index?returnTab=home' })
+    return
+  }
   if (getCurrentPages().length > 1) {
     uni.navigateBack()
   }

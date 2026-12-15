@@ -31,6 +31,7 @@ import {
   validateDownloadedPdf,
 } from '@/api/record'
 import { confirmSpeakerMapping, createReportToken } from '@/api/qc'
+import { fetchPoints } from '@/api/points'
 import { createZip } from '@/utils/zip'
 import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/format'
@@ -56,6 +57,8 @@ const loadError = ref('')
 const currentReportId = ref(0)
 let loadGeneration = 0
 const exporting = ref(false)
+/** PDF 首次下载积分（由 GET /api/client/points 下发，用于按钮提示与下载前确认） */
+const pdfDownloadCost = ref<number | null>(null)
 /** 问题 / 对话两个 Tab：默认先回答「这通电话有没有要留意的」 */
 const activeTab = ref<'issues' | 'dialogue'>('issues')
 /** 记录下的图片：与报告分开拉取（media 接口），避免报告接口承担对象存储的签名工作 */
@@ -165,7 +168,23 @@ async function confirmSpeakers() {
   }
   confirmingSpeakers.value = true
   try {
-    await confirmSpeakerMapping(id, speakerPicks.value, token)
+    const updated = await confirmSpeakerMapping(id, speakerPicks.value, token)
+    if (currentReportId.value !== id || userStore.token !== token) {
+      return
+    }
+    report.value = { ...current, needsSpeakerMapping: false, rolesConfirmed: true }
+    if (updated?.status === 'COMPLETED' || updated?.status === 'FAILED') {
+      taskStatus.value = updated.status
+      syncTitle()
+      uni.showToast({
+        title: updated.status === 'COMPLETED' ? '已确认，质检完成' : (updated.errorMessage || '质检未能完成'),
+        icon: updated.status === 'COMPLETED' ? 'success' : 'none',
+      })
+      await loadReport(id, true)
+      return
+    }
+    taskStatus.value = 'TRANSCRIBING'
+    syncTitle()
     uni.showToast({ title: '已确认，开始质检', icon: 'success' })
     // 确认后任务继续，重启轮询并立即拉一次最新状态
     polling.start()
@@ -452,7 +471,7 @@ async function save(_withAudio: boolean) {
     // #ifndef H5
     // 小程序端只有下载任务级进度，没有回调百分比：遮罩 loading 到回调里关
     uni.showLoading({ title: '正在下载…', mask: true })
-    openPdf(downloadUrl, fileName)
+    await openPdf(downloadUrl, fileName)
     // #endif
   }
   catch (e) {
@@ -528,7 +547,49 @@ async function saveBundle(current: ReportDetail, token: string) {
   }
 }
 
-/** 导出入口：PDF 走短链下载；withAudio 时先取 PDF 再连同原件打包成 ZIP */
+/** 拉取 PDF 下载所需积分（静默失败，不影响页面浏览） */
+async function loadPdfCost(token: string) {
+  if (!token) {
+    return null
+  }
+  try {
+    const summary = await fetchPoints(token)
+    pdfDownloadCost.value = summary.pdfDownloadCost ?? 0
+    return summary
+  }
+  catch {
+    return null
+  }
+}
+
+/** PDF 下载前积分确认：仅在费率 > 0 时弹窗确认，说明首次扣费与重复下载免费 */
+async function confirmPdfDownloadPoints(token: string, withAudio: boolean): Promise<boolean> {
+  const summary = await loadPdfCost(token)
+  const cost = summary?.pdfDownloadCost ?? pdfDownloadCost.value ?? 0
+  if (cost <= 0 || typeof uni?.showModal !== 'function') {
+    return true
+  }
+  const actionLabel = withAudio ? '打包下载（含 PDF）' : '下载 PDF 报告'
+  let balanceTip = '暂未获取到当前余额，提交下载时由系统校验。'
+  if (summary) {
+    const balance = summary.balance ?? 0
+    balanceTip = balance < cost
+      ? `当前可用 ${balance} 积分（首次下载余额不足，仅已下载过的报告可免费重下；签到可得 ${summary.checkinReward ?? 5} 积分）。`
+      : `当前可用 ${balance} 积分。`
+  }
+  return new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: '确认消耗积分',
+      content: `首次${actionLabel}需消耗 ${cost} 积分，同一报告重复下载不再扣费。${balanceTip}是否继续？`,
+      confirmText: '确认下载',
+      cancelText: '取消',
+      success: res => resolve(Boolean(res.confirm)),
+      fail: () => resolve(false),
+    })
+  })
+}
+
+/** 导出入口：先确认积分消耗，再按短链下载或打包成 ZIP */
 async function exportReport(withAudio: boolean) {
   const current = report.value
   const token = userStore.token
@@ -537,6 +598,9 @@ async function exportReport(withAudio: boolean) {
   }
   if (!presentation.value.published) {
     uni.showToast({ title: '报告完成后才能保存', icon: 'none' })
+    return
+  }
+  if (!(await confirmPdfDownloadPoints(token, withAudio))) {
     return
   }
   if (withAudio) {
@@ -592,31 +656,35 @@ function saveBlobInBrowser(data: Uint8Array, fileName: string) {
 // #endif
 
 // #ifndef H5
-function openPdf(url: string, fileName: string) {
+function openPdf(url: string, fileName: string): Promise<void> {
   const token = userStore.token
-  uni.downloadFile({
-    url,
-    success: async (r) => {
-      try {
-        await validateDownloadedPdf(r.tempFilePath, r.statusCode, token)
-        uni.openDocument({
-          filePath: r.tempFilePath,
-          fileType: 'pdf',
-          showMenu: true,
-          fail: () => uni.showToast({ title: '打不开这份记录，请稍后再试', icon: 'none' }),
-        })
-      }
-      catch (error) {
-        uni.showToast({ title: messageOf(error), icon: 'none' })
-      }
-      finally {
+  return new Promise((resolve) => {
+    uni.downloadFile({
+      url,
+      success: async (r) => {
+        try {
+          await validateDownloadedPdf(r.tempFilePath, r.statusCode, token)
+          uni.openDocument({
+            filePath: r.tempFilePath,
+            fileType: 'pdf',
+            showMenu: true,
+            fail: () => uni.showToast({ title: '打不开这份记录，请稍后再试', icon: 'none' }),
+          })
+        }
+        catch (error) {
+          uni.showToast({ title: messageOf(error), icon: 'none' })
+        }
+        finally {
+          uni.hideLoading()
+          resolve()
+        }
+      },
+      fail: () => {
         uni.hideLoading()
-      }
-    },
-    fail: () => {
-      uni.hideLoading()
-      uni.showToast({ title: `下载失败（${fileName}），请重试`, icon: 'none' })
-    },
+        uni.showToast({ title: `下载失败（${fileName}），请重试`, icon: 'none' })
+        resolve()
+      },
+    })
   })
 }
 
@@ -759,6 +827,7 @@ onLoad(async (query) => {
     loading.value = false
     return
   }
+  void loadPdfCost(userStore.token)
   ready.value = true
   void loadReport(id)
   void loadAssets(id)
@@ -1039,6 +1108,7 @@ onUnload(() => {
         :exporting="exporting"
         :waiting-report="waitingReport"
         :originals-available="originalsAvailable"
+        :pdf-download-cost="pdfDownloadCost"
         @save="exportReport"
       />
 

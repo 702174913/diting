@@ -109,7 +109,7 @@ function pageHarness(page, options = {}) {
   function load(name) {
     if (dependencies[name])
       return dependencies[name]
-    if (['@/utils/taskStatus', '@/utils/polling', '@/utils/reportPresentation', '@/utils/survey'].includes(name)) {
+    if (['@/utils/taskStatus', '@/utils/polling', '@/utils/reportPresentation', '@/utils/survey', '@/utils/pointsCost'].includes(name)) {
       return evaluate(fs.readFileSync(path.join(__dirname, '../src', `${name.slice(2)}.ts`), 'utf8'), name)
     }
     return {}
@@ -354,6 +354,19 @@ test('时长无法读取时拒绝上传，不伪装为合格录音', async () =>
   await h.state.confirmUpload()
   assert.equal(uploadCalls, 0)
   assert.match(h.toasts.at(-1).title, /无法读取录音时长/)
+})
+
+test('本地解析器返回 null（如 WAV/AAC 等非 MP3/M4A 格式）时放行，交给服务端复核', async () => {
+  let uploadCalls = 0
+  const h = pageHarness('upload', {
+    readAudioDurationMs: async () => null,
+    uploadApi: {
+      uploadAudio: async () => { uploadCalls++; return { id: 9 } },
+    },
+  })
+  h.state.pendingFiles.value = [{ name: 'call.wav', path: 'memory/call.wav', size: 1024 }]
+  await h.state.confirmUpload()
+  assert.equal(uploadCalls, 1)
 })
 
 test('上传页不再内联进度：提交完只负责提示与跳转', async () => {

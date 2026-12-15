@@ -11,7 +11,10 @@ import { getInviteCode, sharePath } from '@/utils/referral'
 export function useShareContent(path: string, title: string) {
   const userStore = useUserStore()
   return () => {
-    const code = userStore.userInfo?.inviteCode || getInviteCode() || ''
+    // 已登录用户只带自己的邀请码，避免在 userInfo 尚未返回时误带别人分享进来的归因码
+    const code = userStore.token
+      ? (userStore.userInfo?.inviteCode || '')
+      : (getInviteCode() || '')
     return { title, path: sharePath(path, code) }
   }
 }

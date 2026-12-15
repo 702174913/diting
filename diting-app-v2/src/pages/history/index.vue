@@ -7,7 +7,7 @@ import { onShareAppMessage, onShow } from '@dcloudio/uni-app'
 import { ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
 import RecordCard from '@/components/RecordCard.vue'
-import { deleteRecording, fetchTaskList } from '@/api/record'
+import { DELETION_SUPPORTED, deleteRecording, fetchTaskList } from '@/api/record'
 import { useUserStore } from '@/stores/user'
 import type { TaskItem } from '@/types/api'
 import { hasMore, mergePage, nextPage } from '@/utils/paging'
@@ -82,6 +82,9 @@ async function loadMore() {
 
 /** 单条删除：二次确认 → 立即从列表移除 → 提示清理状态 */
 async function remove(record: TaskItem) {
+  if (!DELETION_SUPPORTED) {
+    return
+  }
   const token = userStore.token
   if (!token) {
     return

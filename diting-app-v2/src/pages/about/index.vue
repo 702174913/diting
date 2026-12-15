@@ -6,22 +6,72 @@
  * 同时承载积分与邀请（新后端 /api/client/points、/api/client/invite）。
  */
 import { onShareAppMessage, onShow } from '@dcloudio/uni-app'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
+import PointsTransactionsSheet from '@/components/PointsTransactionsSheet.vue'
+import AccountSettingsSheet from '@/components/AccountSettingsSheet.vue'
 import { messageOf } from '@/utils/errors'
+import { formatDateTime } from '@/utils/format'
 import { useUserStore } from '@/stores/user'
 import { requireH5Login } from '@/utils/h5Auth'
 import { getDeletionReceipt } from '@/utils/deletionReceipt'
 import { useShareContent } from '@/utils/share'
 import { checkin, fetchPoints } from '@/api/points'
 import { fetchInvite } from '@/api/invite'
-import type { InviteSummary, PointsSummary } from '@/types/api'
-import { ApiError } from '@/api/request'
+import type { InviteSummary, PointsSummary, UserInfo } from '@/types/api'
+import { ApiError, BASE_URL } from '@/api/request'
 
 const userStore = useUserStore()
 const points = ref<PointsSummary | null>(null)
 const invite = ref<InviteSummary | null>(null)
 const checkingIn = ref(false)
+const txVisible = ref(false)
+const accountSheetVisible = ref(false)
+const accountSheetMode = ref<'profile' | 'password'>('profile')
+const inviteesOpen = ref(false)
+
+const accountInitial = computed(() => {
+  const info = userStore.userInfo
+  const raw = (info?.nickname || info?.username || '我').trim()
+  return raw ? raw.slice(0, 1).toUpperCase() : '我'
+})
+
+const accountName = computed(() => {
+  const info = userStore.userInfo
+  if (!info) {
+    return '已登录用户'
+  }
+  return info.nickname || info.username
+})
+
+const accountSub = computed(() => {
+  const info = userStore.userInfo
+  if (!info) {
+    return ''
+  }
+  const parts: string[] = [`@${info.username}`]
+  if (info.phone) {
+    parts.push(info.phone.replace(/^(\d{3})\d{4}(\d{4})$/, '$1****$2'))
+  }
+  else if (info.email) {
+    parts.push(info.email)
+  }
+  return parts.join(' · ')
+})
+
+function formatExpiryDate(iso: string | null | undefined): string {
+  if (!iso) {
+    return ''
+  }
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) {
+    return iso.slice(0, 10)
+  }
+  const y = parsed.getFullYear()
+  const m = String(parsed.getMonth() + 1).padStart(2, '0')
+  const d = String(parsed.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
 
 // #ifdef MP-WEIXIN
 onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
@@ -155,6 +205,73 @@ function copyInviteCode() {
   })
 }
 
+function copyInviteLink() {
+  const path = invite.value?.invitePath
+  if (!path) {
+    return
+  }
+  const fullUrl = /^https?:\/\//i.test(path)
+    ? path
+    : `${BASE_URL.replace(/\/$/, '')}${path.startsWith('/') ? '' : '/'}${path}`
+  uni.setClipboardData({
+    data: fullUrl,
+    success: () => uni.showToast({ title: '邀请链接已复制', icon: 'none' }),
+    fail: () => uni.showToast({ title: '复制失败，请稍后重试', icon: 'none' }),
+  })
+}
+
+function openAccountSheet(mode: 'profile' | 'password') {
+  accountSheetMode.value = mode
+  accountSheetVisible.value = true
+}
+
+function handleProfileUpdated(updated: UserInfo) {
+  userStore.setLogin(userStore.token, updated)
+  accountSheetVisible.value = false
+  uni.showToast({ title: '资料已保存', icon: 'none' })
+}
+
+function openLogin() {
+  uni.navigateTo({ url: '/pages/login/index?returnTab=about' })
+}
+
+function handlePasswordChanged() {
+  accountSheetVisible.value = false
+  userStore.clear()
+  points.value = null
+  invite.value = null
+  uni.showToast({ title: '密码已修改，请重新登录', icon: 'none' })
+  openLogin()
+}
+
+function confirmLogout() {
+  if (!userStore.token) {
+    return
+  }
+  const doLogout = () => {
+    userStore.clear()
+    points.value = null
+    invite.value = null
+    uni.showToast({ title: '已退出登录', icon: 'none' })
+    openLogin()
+  }
+  if (typeof uni?.showModal !== 'function') {
+    doLogout()
+    return
+  }
+  uni.showModal({
+    title: '退出登录',
+    content: '退出后需要重新输入账号密码登录，确定退出吗？',
+    confirmText: '退出',
+    cancelText: '取消',
+    success: (res) => {
+      if (res.confirm) {
+        doLogout()
+      }
+    },
+  })
+}
+
 onShow(() => {
   // 已注销的用户仍可从安心页进入清理状态，不应被 H5 登录门禁拦回登录页。
   if (!userStore.token && getDeletionReceipt()) {
@@ -175,8 +292,149 @@ onShow(() => {
 
     <view class="greet">
       <view class="greet-l">
-        <text class="greet-hi">写在明处</text>
-        <text class="greet-who">我们的边界</text>
+        <text class="greet-hi">我的与安心</text>
+        <text class="greet-who">账号、积分与边界</text>
+      </view>
+    </view>
+
+    <!-- 顶部：账号信息 -->
+    <view v-if="userStore.token" class="top-card profile-card">
+      <view class="profile-head">
+        <view class="avatar-badge">
+          <text class="avatar-char">{{ accountInitial }}</text>
+        </view>
+        <view class="profile-meta">
+          <text class="profile-name">{{ accountName }}</text>
+          <text v-if="accountSub" class="profile-sub">{{ accountSub }}</text>
+        </view>
+        <view class="logout-pill" role="button" tabindex="0" @click="confirmLogout">
+          <text class="logout-pill-t">退出登录</text>
+        </view>
+      </view>
+      <view class="profile-actions">
+        <view class="action-chip" role="button" tabindex="0" @click="openAccountSheet('profile')">
+          <text class="action-chip-t">修改个人资料</text>
+        </view>
+        <view class="action-chip" role="button" tabindex="0" @click="openAccountSheet('password')">
+          <text class="action-chip-t">修改密码</text>
+        </view>
+      </view>
+    </view>
+
+    <view v-else class="top-card guest-card">
+      <view class="guest-head">
+        <text class="guest-title">登录 / 注册账号</text>
+        <text class="guest-sub">登录后可管理积分余额、每日签到与好友邀请奖励</text>
+      </view>
+      <button class="btn btn-main btn-block guest-btn" @click="openLogin">
+        立即登录或注册
+      </button>
+    </view>
+
+    <!-- 顶部：我的积分 -->
+    <view v-if="userStore.token" class="top-card points-card">
+      <view class="points-hero">
+        <view class="points-left">
+          <text class="points-kicker">可用积分</text>
+          <view class="points-num-row">
+            <text class="points-num">{{ points?.balance ?? 0 }}</text>
+            <text class="points-unit">分</text>
+          </view>
+        </view>
+        <view
+          v-if="points && points.checkedInToday"
+          class="checkin-pill checkin-done"
+        >
+          <text class="checkin-done-t">✓ 今日已签到</text>
+        </view>
+        <view
+          v-else
+          class="checkin-pill checkin-go"
+          role="button"
+          tabindex="0"
+          @click="doCheckin"
+        >
+          <text class="checkin-go-t">{{ checkingIn ? '签到中…' : `签到 +${points?.checkinReward ?? 5} 分` }}</text>
+        </view>
+      </view>
+
+      <view v-if="points && (points.expiringSoonPoints > 0 || points.nextExpiryAt)" class="points-tags">
+        <text v-if="points.expiringSoonPoints > 0" class="tag-pill tag-warn">
+          7 天内到期 {{ points.expiringSoonPoints }} 分
+        </text>
+        <text v-if="points.nextExpiryAt" class="tag-pill tag-soft">
+          最近到期 {{ formatExpiryDate(points.nextExpiryAt) }}
+        </text>
+      </view>
+
+      <view class="points-foot">
+        <text class="points-rule">质检与首次下载 PDF 扣积分，失败自动退回</text>
+        <view class="tx-link" role="button" tabindex="0" @click="txVisible = true">
+          <text class="tx-link-t">查看积分明细 →</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 顶部：邀请好友 -->
+    <view v-if="userStore.token" class="top-card invite-card">
+      <view class="invite-head">
+        <text class="card-title">邀请好友</text>
+        <text v-if="invite" class="reward-badge">每邀 1 人得 {{ invite.rewardPerInvite }} 分</text>
+      </view>
+
+      <view v-if="invite" class="invite-code-box">
+        <view class="invite-code-left">
+          <text class="invite-code-label">我的邀请码</text>
+          <text class="invite-code-val">{{ invite.inviteCode }}</text>
+        </view>
+        <view class="invite-code-btns">
+          <view class="mini-btn mini-btn-main" role="button" tabindex="0" @click="copyInviteCode">
+            <text class="mini-btn-main-t">复制码</text>
+          </view>
+          <view
+            v-if="invite.invitePath"
+            class="mini-btn mini-btn-soft"
+            role="button"
+            tabindex="0"
+            @click="copyInviteLink"
+          >
+            <text class="mini-btn-soft-t">复制邀请链接</text>
+          </view>
+        </view>
+      </view>
+
+      <view v-if="invite" class="stat-grid">
+        <view class="stat-tile">
+          <text class="stat-val">{{ invite.inviteCount }}</text>
+          <text class="stat-lbl">已邀请(人)</text>
+        </view>
+        <view class="stat-tile">
+          <text class="stat-val">{{ invite.totalReward }}</text>
+          <text class="stat-lbl">累计获赠(分)</text>
+        </view>
+        <view class="stat-tile">
+          <text class="stat-val">{{ invite.todayRewardCount }}/{{ invite.dailyLimit }}</text>
+          <text class="stat-lbl">今日奖励次数</text>
+        </view>
+      </view>
+
+      <view
+        v-if="invite && invite.invitees && invite.invitees.length > 0"
+        class="invitees-toggle"
+        role="button"
+        tabindex="0"
+        @click="inviteesOpen = !inviteesOpen"
+      >
+        <view class="faq-q">
+          <text class="li-t faq-q-text">受邀好友列表（{{ invite.invitees.length }} 人）</text>
+          <text class="faq-sign" :class="{ 'faq-sign-open': inviteesOpen }">＋</text>
+        </view>
+        <view v-if="inviteesOpen" class="invitees">
+          <view v-for="person in invite.invitees" :key="person.userId" class="invitee-row">
+            <text class="invitee-name">{{ person.nickname || person.username }}</text>
+            <text class="invitee-time">{{ formatDateTime(person.registeredAt) }}</text>
+          </view>
+        </view>
       </view>
     </view>
 
@@ -218,48 +476,6 @@ onShow(() => {
       </view>
     </view>
 
-    <!-- #ifdef MP-WEIXIN -->
-    <view v-if="userStore.token" class="list">
-      <text class="list-t">我的积分</text>
-      <view v-if="points" class="li">
-        <text class="li-k">·</text>
-        <text class="li-t">当前余额 {{ points.balance }} 分</text>
-      </view>
-      <view v-if="points && points.checkedInToday" class="li">
-        <text class="li-k">✓</text>
-        <text class="li-t">今天已签到</text>
-      </view>
-      <view v-else class="li li-link" role="button" tabindex="0" @click="doCheckin">
-        <text class="li-k">→</text>
-        <text class="li-t">{{ checkingIn ? '签到中…' : `每日签到，领 ${points?.checkinReward ?? 5} 积分` }}</text>
-      </view>
-      <view v-if="points && points.expiringSoonPoints > 0" class="li">
-        <text class="li-k">·</text>
-        <text class="li-t">{{ points.expiringSoonPoints }} 分将在 7 天内到期</text>
-      </view>
-      <view class="li li-last">
-        <text class="li-k">·</text>
-        <text class="li-t">质检按积分计费；任务失败自动退回已扣积分</text>
-      </view>
-    </view>
-
-    <view v-if="userStore.token" class="list">
-      <text class="list-t">邀请好友</text>
-      <view v-if="invite" class="li li-link" role="button" tabindex="0" @click="copyInviteCode">
-        <text class="li-k">·</text>
-        <text class="li-t">我的邀请码 {{ invite.inviteCode }}（点击复制）</text>
-      </view>
-      <view v-if="invite" class="li">
-        <text class="li-k">✓</text>
-        <text class="li-t">已邀请 {{ invite.inviteCount }} 人，累计得 {{ invite.totalReward }} 积分</text>
-      </view>
-      <view v-if="invite" class="li li-last">
-        <text class="li-k">·</text>
-        <text class="li-t">每邀 1 人得 {{ invite.rewardPerInvite }} 分，每天最多 {{ invite.dailyLimit }} 人</text>
-      </view>
-    </view>
-    <!-- #endif -->
-
     <view class="list">
       <text class="list-t">你可能想问</text>
       <view
@@ -291,6 +507,22 @@ onShow(() => {
       <text class="note-line">谛听 · 催收录音质检</text>
       <text class="note-line">一听辨是非</text>
     </text>
+
+    <PointsTransactionsSheet
+      :visible="txVisible"
+      :token="userStore.token"
+      @close="txVisible = false"
+    />
+
+    <AccountSettingsSheet
+      :visible="accountSheetVisible"
+      :mode="accountSheetMode"
+      :token="userStore.token"
+      :user-info="userStore.userInfo"
+      @close="accountSheetVisible = false"
+      @profile-updated="handleProfileUpdated"
+      @password-changed="handlePasswordChanged"
+    />
   </view>
 </template>
 
@@ -305,9 +537,406 @@ onShow(() => {
   display: block;
 }
 
+.top-card {
+  margin: 0 20px 14px;
+  padding: 18px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh);
+}
+
+/* ---------- 账号信息卡 ---------- */
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.avatar-badge {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #e58a56, #c96434);
+  box-shadow: 0 6px 16px -6px rgba(201, 100, 52, 0.55);
+}
+
+.avatar-char {
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 600;
+  color: #ffffff;
+  line-height: 1;
+}
+
+.profile-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.profile-name {
+  display: block;
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.profile-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-3);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.logout-pill {
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #fdf2ef;
+  border: 1px solid #f2ccc2;
+}
+
+.logout-pill-t {
+  font-size: 12px;
+  font-weight: 500;
+  color: #c23b22;
+}
+
+.profile-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+
+.action-chip {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  border-radius: 10px;
+  background: #fdfbf8;
+  border: 1px solid var(--line);
+}
+
+.action-chip-t {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.guest-card {
+  background: linear-gradient(160deg, #fff8f1, #fbeee2);
+  border-color: var(--warm-line);
+}
+
+.guest-title {
+  display: block;
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.guest-sub {
+  display: block;
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.guest-btn {
+  margin-top: 14px;
+  min-height: 46px;
+}
+
+/* ---------- 积分仪表盘卡 ---------- */
+.points-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.points-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px;
+  background: linear-gradient(135deg, #fff6ee, #fdeee1);
+  border-bottom: 1px solid var(--warm-line);
+}
+
+.points-kicker {
+  display: block;
+  font-size: 12px;
+  color: #9e5a34;
+}
+
+.points-num-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.points-num {
+  font-family: var(--serif);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #b05526;
+}
+
+.points-unit {
+  font-size: 13px;
+  color: #9e5a34;
+}
+
+.checkin-pill {
+  flex: none;
+  padding: 9px 15px;
+  border-radius: 999px;
+}
+
+.checkin-go {
+  background: linear-gradient(135deg, #e58a56, #c96434);
+  box-shadow: 0 8px 18px -8px rgba(201, 100, 52, 0.6);
+}
+
+.checkin-go-t {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.checkin-done {
+  background: var(--sage-soft);
+  border: 1px solid #d5e5d9;
+}
+
+.checkin-done-t {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #4c6b57;
+}
+
+.points-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px 0;
+}
+
+.tag-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+}
+
+.tag-warn {
+  background: #fdf2ef;
+  border: 1px solid #f2ccc2;
+  color: #c23b22;
+}
+
+.tag-soft {
+  background: #fdfbf8;
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+}
+
+.points-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px 14px;
+}
+
+.points-rule {
+  flex: 1;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.tx-link {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--warm-soft);
+  border: 1px solid var(--warm-line);
+}
+
+.tx-link-t {
+  font-size: 12px;
+  font-weight: 500;
+  color: #b05526;
+}
+
+/* ---------- 邀请好友卡 ---------- */
+.invite-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card-title {
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.reward-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--sage-soft);
+  border: 1px solid #d5e5d9;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #4c6b57;
+}
+
+.invite-code-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  background: #fdfbf8;
+  border: 1px dashed var(--warm-line);
+}
+
+.invite-code-left {
+  min-width: 0;
+}
+
+.invite-code-label {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.invite-code-val {
+  display: block;
+  margin-top: 2px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  color: #b05526;
+}
+
+.invite-code-btns {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.mini-btn {
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+.mini-btn-main {
+  background: var(--warm);
+}
+
+.mini-btn-main-t {
+  font-size: 12px;
+  font-weight: 500;
+  color: #ffffff;
+}
+
+.mini-btn-soft {
+  background: var(--warm-soft);
+  border: 1px solid var(--warm-line);
+}
+
+.mini-btn-soft-t {
+  font-size: 12px;
+  font-weight: 500;
+  color: #b05526;
+}
+
+.stat-grid {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.stat-tile {
+  flex: 1;
+  padding: 10px 6px;
+  text-align: center;
+  border-radius: 10px;
+  background: #fdfbf8;
+  border: 1px solid var(--line);
+}
+
+.stat-val {
+  display: block;
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.stat-lbl {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.invitees-toggle {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
 .li-col {
   flex-direction: column;
   gap: 0;
+}
+
+.invitees {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.invitee-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 0;
+}
+
+.invitee-name {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.invitee-time {
+  font-size: 11.5px;
+  color: var(--ink-3);
 }
 
 .faq-q {

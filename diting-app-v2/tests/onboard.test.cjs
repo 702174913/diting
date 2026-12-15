@@ -151,17 +151,22 @@ test('引导页三步齐全，末步按钮改为开始使用', () => {
   assert.match(h.template, /@change="onChange"/)
 })
 
-test('跳过与看完同样只记完成并返回来处', () => {
-  const h = createHarness('pages/welcome/index.vue')
-  assert.match(h.template, /@click="finish"/)
-  h.state.finish()
-  assert.equal(h.writes.diting_onboarded_v1, true)
-  assert.deepEqual(h.nav, ['back'])
+test('引导页完成：未登录直接进入登录页，已登录则返回来处', () => {
+  const guest = createHarness('pages/welcome/index.vue', { store: { token: '', userInfo: null } })
+  assert.match(guest.template, /@click="finish"/)
+  guest.state.finish()
+  assert.equal(guest.writes.diting_onboarded_v1, true)
+  assert.deepEqual(guest.nav, ['/pages/login/index?returnTab=home'])
 
-  // 冷启动直接落在引导页时没有上一页，回首页兜底
-  const cold = createHarness('pages/welcome/index.vue', { pages: [{}] })
-  cold.state.finish()
-  assert.deepEqual(cold.nav, ['/pages/home/index'])
+  const authed = createHarness('pages/welcome/index.vue', { store: { token: 'signed-in', userInfo: null } })
+  authed.state.finish()
+  assert.equal(authed.writes.diting_onboarded_v1, true)
+  assert.deepEqual(authed.nav, ['back'])
+
+  // 已登录且冷启动直接落在引导页时没有上一页，回首页兜底
+  const coldAuthed = createHarness('pages/welcome/index.vue', { pages: [{}], store: { token: 'signed-in', userInfo: null } })
+  coldAuthed.state.finish()
+  assert.deepEqual(coldAuthed.nav, ['/pages/home/index'])
 })
 
 test('引导页只做教学：不请求接口、不写登录态', () => {

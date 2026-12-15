@@ -67,3 +67,35 @@ test('分享页在页面源码里直接注册 onShareAppMessage（小程序编�
     assert.match(source, /onShareAppMessage\(useShareContent\(/, `${page} 未直接注册 onShareAppMessage`)
   }
 })
+
+test('已登录用户分享只带自己的邀请码，不回退为他人归因码', () => {
+  const { referral } = loadReferral({ diting_invite_code: 'OTHER999' })
+  const filename = path.join(SRC, 'utils/share.ts')
+  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText
+  const userState = { token: 'jwt-1', userInfo: null }
+  const exports = {}
+  vm.runInNewContext(code, {
+    exports,
+    require: (id) => {
+      if (id === '@/stores/user') {
+        return { useUserStore: () => userState }
+      }
+      if (id === '@/utils/referral') {
+        return referral
+      }
+      return {}
+    },
+  }, { filename })
+
+  const share = exports.useShareContent('/pages/home/index', '谛听')
+  assert.equal(share().path, '/pages/home/index')
+
+  userState.userInfo = { inviteCode: 'MYCODE88' }
+  assert.equal(share().path, '/pages/home/index?invite=MYCODE88')
+
+  userState.token = ''
+  userState.userInfo = null
+  assert.equal(share().path, '/pages/home/index?invite=OTHER999')
+})

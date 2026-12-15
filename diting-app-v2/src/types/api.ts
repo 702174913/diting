@@ -27,6 +27,8 @@ export interface UserInfo {
   id: number
   username: string
   nickname: string
+  phone?: string
+  email?: string
   hasPassword: boolean
   hasWechat: boolean
   /** 新后端字段：积分余额与邀请码（/api/client/user/me） */
@@ -73,6 +75,11 @@ export interface HitRule {
   provisions: LegalProvision[]
 }
 
+export interface MatchQuote {
+  speaker: string
+  text: string
+}
+
 /** 问题清单里的匹配项：来自质检结果的违规/证据 */
 export interface MatchItem {
   id: number
@@ -81,6 +88,8 @@ export interface MatchItem {
   content: string
   hitTexts: string[]
   rules: HitRule[]
+  /** 命中的完整对话语句列表（支持一条规则命中多句对话） */
+  quotes?: MatchQuote[]
   /** 顶部标签覆盖：弹框类结论不标「说话人 N」，用它说明来源 */
   label?: string
 }

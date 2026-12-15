@@ -6,20 +6,27 @@ import type { AgreementItem } from '@/api/agreement'
 import { loginByPassword, registerAccount } from '@/api/auth'
 import { useUserStore } from '@/stores/user'
 import { messageOf } from '@/utils/errors'
+import { getInviteCode } from '@/utils/referral'
+import { bindInput, validateOptionalEmail, validateOptionalPhone } from '@/utils/accountForm'
 
 const props = defineProps<{
   visible: boolean
   purpose?: string
   standalone?: boolean
+  skippable?: boolean
 }>()
 const emit = defineEmits<{
   close: []
   success: []
+  skip: []
 }>()
 
 const userStore = useUserStore()
 const registering = ref(false)
 const nickname = ref('')
+const phone = ref('')
+const email = ref('')
+const inviteCode = ref(getInviteCode() ?? '')
 const username = ref('')
 const password = ref('')
 const busy = ref(false)
@@ -48,6 +55,9 @@ function toggleMode() {
   registering.value = !registering.value
   password.value = ''
   errorText.value = ''
+  if (registering.value && !inviteCode.value) {
+    inviteCode.value = getInviteCode() ?? ''
+  }
   if (registering.value && agreementList.value.length === 0 && !agreementsLoading.value) {
     loadAgreements()
   }
@@ -81,21 +91,17 @@ function openAgreement(key: string) {
   uni.navigateTo({ url: `/pages/agreement/index?key=${encodeURIComponent(key)}` })
 }
 
-/** uni 的 input 事件在小程序端是 { detail: { value } }，H5 端是原生 InputEvent：两者都取 */
-function bindInput(write: (value: string) => void) {
-  return (event: InputEvent) => {
-    const source = event as unknown as { detail?: { value?: string }, target?: { value?: string } }
-    write(String(source.detail?.value ?? source.target?.value ?? ''))
-  }
-}
-
+const onNicknameInput = bindInput(value => (nickname.value = value))
+const onPhoneInput = bindInput(value => (phone.value = value))
+const onEmailInput = bindInput(value => (email.value = value))
+const onInviteCodeInput = bindInput(value => (inviteCode.value = value))
 const onUsernameInput = bindInput(value => (username.value = value))
 const onPasswordInput = bindInput(value => (password.value = value))
 
-function currentInput(index: number, fallback: string): string {
+function currentInput(selector: string, fallback: string): string {
   // H5 自动填充及快速点击可能晚于 uni-input 的 v-model 事件；提交时以实际输入框为准。
   // #ifdef H5
-  const input = document.querySelectorAll<HTMLInputElement>('.auth-sheet .auth-input input')[index]
+  const input = document.querySelector<HTMLInputElement>(`.auth-sheet ${selector} input, .auth-sheet input${selector}`)
   if (input) {
     return input.value
   }
@@ -107,16 +113,27 @@ async function submit() {
   if (busy.value || !props.visible) {
     return
   }
-  const name = currentInput(0, username.value).trim()
-  const secret = currentInput(1, password.value)
+  const name = currentInput('.auth-input-username', username.value).trim()
+  const secret = currentInput('.auth-input-password', password.value)
+  const displayName = registering.value ? currentInput('.auth-input-nickname', nickname.value).trim() : ''
+  const phoneVal = registering.value ? currentInput('.auth-input-phone', phone.value).trim() : ''
+  const emailVal = registering.value ? currentInput('.auth-input-email', email.value).trim() : ''
+  const inviteVal = registering.value ? currentInput('.auth-input-invite', inviteCode.value).trim() : ''
   if (!name || !secret) {
     errorText.value = '请填写账号和密码'
     return
   }
   if (registering.value
-    && (name.length < 3 || name.length > 32 || !/^\w+$/i.test(name)
+    && (name.length < 3 || name.length > 32 || !/^\w+$/.test(name)
       || secret.length < 6 || secret.length > 64)) {
     errorText.value = '账号需 3–32 位字母、数字或下划线；密码需 6–64 位'
+    return
+  }
+  const contactError = registering.value
+    ? (validateOptionalPhone(phoneVal) || validateOptionalEmail(emailVal))
+    : null
+  if (contactError) {
+    errorText.value = contactError
     return
   }
   if (registering.value && !agreed.value) {
@@ -128,10 +145,18 @@ async function submit() {
   try {
     // 注册必须带协议阅读记录；注册成功即用同一组凭据登录
     const result = registering.value
-      ? await registerAccount(name, secret, agreed.value, seenVersions.value, nickname.value.trim())
+      ? await registerAccount(name, secret, agreed.value, seenVersions.value, displayName, {
+        phone: phoneVal,
+        email: emailVal,
+        inviteCode: inviteVal,
+      })
       : await loginByPassword(name, secret)
     userStore.setLogin(result.token, result.userInfo)
     password.value = ''
+    nickname.value = ''
+    phone.value = ''
+    email.value = ''
+    inviteCode.value = ''
     emit('success')
   }
   catch (error) {
@@ -158,15 +183,16 @@ async function submit() {
         <input
           v-if="registering"
           v-model="nickname"
-          class="auth-input"
+          class="auth-input auth-input-nickname"
           type="text"
           maxlength="32"
           placeholder="想被怎么称呼"
+          @input="onNicknameInput"
         >
         <text class="auth-label">账号</text>
         <input
           v-model="username"
-          class="auth-input"
+          class="auth-input auth-input-username"
           type="text"
           maxlength="32"
           autocomplete="username"
@@ -176,13 +202,44 @@ async function submit() {
         <text class="auth-label">密码</text>
         <input
           v-model="password"
-          class="auth-input"
+          class="auth-input auth-input-password"
           type="password"
+          password
           maxlength="64"
           :autocomplete="registering ? 'new-password' : 'current-password'"
           placeholder="输入密码"
           @input="onPasswordInput"
           @confirm="submit"
+        >
+        <text v-if="registering" class="auth-label">手机号（选填）</text>
+        <input
+          v-if="registering"
+          v-model="phone"
+          class="auth-input auth-input-phone"
+          type="text"
+          maxlength="11"
+          placeholder="11 位手机号，可不填"
+          @input="onPhoneInput"
+        >
+        <text v-if="registering" class="auth-label">邮箱（选填）</text>
+        <input
+          v-if="registering"
+          v-model="email"
+          class="auth-input auth-input-email"
+          type="text"
+          maxlength="100"
+          placeholder="常用邮箱，可不填"
+          @input="onEmailInput"
+        >
+        <text v-if="registering" class="auth-label">邀请码（选填）</text>
+        <input
+          v-if="registering"
+          v-model="inviteCode"
+          class="auth-input auth-input-invite"
+          type="text"
+          maxlength="32"
+          placeholder="好友分享的邀请码，可不填"
+          @input="onInviteCodeInput"
         >
         <text v-if="errorText" class="auth-error" role="alert">{{ errorText }}</text>
         <view v-if="registering" class="auth-consent">
@@ -210,6 +267,9 @@ async function submit() {
         </button>
         <button class="auth-switch" :disabled="busy" @click="toggleMode">
           {{ registering ? '已有账号？去登录' : '还没有账号？先注册' }}
+        </button>
+        <button v-if="skippable" class="auth-skip" :disabled="busy" @click="emit('skip')">
+          暂不登录，先看看
         </button>
       </view>
     </view>
@@ -317,7 +377,8 @@ async function submit() {
 
 .auth-input:focus-visible,
 .auth-close:focus-visible,
-.auth-switch:focus-visible {
+.auth-switch:focus-visible,
+.auth-skip:focus-visible {
   outline: 2px solid var(--warm);
   outline-offset: 2px;
 }
@@ -386,7 +447,19 @@ async function submit() {
   cursor: pointer;
 }
 
-.auth-switch::after {
+.auth-switch::after,
+.auth-skip::after {
   border: 0;
+}
+
+.auth-skip {
+  display: block;
+  margin: 4px auto 0;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  cursor: pointer;
 }
 </style>

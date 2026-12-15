@@ -5,7 +5,7 @@
  */
 import { onHide, onShareAppMessage, onShow, onUnload } from '@dcloudio/uni-app'
 import { ref } from 'vue'
-import { eraseAll as eraseAllRequest, fetchDeletion } from '@/api/record'
+import { DELETION_SUPPORTED, eraseAll as eraseAllRequest, fetchDeletion } from '@/api/record'
 import { ApiError, isTokenExpiredCode } from '@/api/request'
 import type { DeletionStatus } from '@/types/api'
 import type { DeletionReceipt } from '@/utils/deletionReceipt'
@@ -20,6 +20,7 @@ const userStore = useUserStore()
 // #ifdef MP-WEIXIN
 onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
 // #endif
+const deletionSupported = DELETION_SUPPORTED !== false
 const deleting = ref(false)
 const cleanStatus = ref('')
 const statusError = ref('')
@@ -191,9 +192,12 @@ async function eraseAll() {
       <button v-if="cleanupReceipt" class="btn btn-soft btn-block" @click="refreshCleanup">
         刷新清理状态
       </button>
-      <button v-else-if="userStore.token" class="btn btn-soft btn-block" :disabled="deleting" @click="eraseAll">
+      <button v-else-if="userStore.token && deletionSupported" class="btn btn-soft btn-block" :disabled="deleting" @click="eraseAll">
         {{ deleting ? '删除中…' : '发起全部数据删除' }}
       </button>
+      <text v-else-if="userStore.token" class="muted deletion-note">
+        当前版本暂不支持自助删除，如需清理数据请联系客服。
+      </text>
     </view>
 
     <text class="note">
@@ -212,5 +216,10 @@ async function eraseAll() {
 
 .actions {
   padding: 4px 20px 0;
+}
+
+.deletion-note {
+  display: block;
+  text-align: center;
 }
 </style>

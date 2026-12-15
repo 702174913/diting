@@ -14,6 +14,10 @@ const tabs: Record<ReturnTab, string> = {
 }
 const returnTab = ref<ReturnTab>('home')
 const resumePath = ref('')
+const skippable = ref(false)
+// #ifndef H5
+skippable.value = true
+// #endif
 
 // #ifdef MP-WEIXIN
 onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
@@ -42,6 +46,10 @@ function onAccountLogin() {
     uni.switchTab({ url: tabs[returnTab.value] })
   }
 }
+
+function onSkipLogin() {
+  uni.switchTab({ url: tabs[returnTab.value] })
+}
 </script>
 
 <template>
@@ -50,8 +58,10 @@ function onAccountLogin() {
     <AccountLoginSheet
       :visible="true"
       :standalone="true"
+      :skippable="skippable"
       purpose="登录后，继续查看你的记录和上传文件。"
       @success="onAccountLogin"
+      @skip="onSkipLogin"
     />
   </view>
 </template>
