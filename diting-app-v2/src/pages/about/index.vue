@@ -29,6 +29,7 @@ const txVisible = ref(false)
 const accountSheetVisible = ref(false)
 const accountSheetMode = ref<'profile' | 'password'>('profile')
 const inviteesOpen = ref(false)
+const sheetOpen = computed(() => txVisible.value || accountSheetVisible.value)
 
 const accountInitial = computed(() => {
   const info = userStore.userInfo
@@ -287,6 +288,7 @@ onShow(() => {
 </script>
 
 <template>
+  <page-meta :page-style="sheetOpen ? 'overflow: hidden;' : ''" />
   <view class="page">
     <StatusBar />
 

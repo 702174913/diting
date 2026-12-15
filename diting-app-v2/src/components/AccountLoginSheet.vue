@@ -169,109 +169,142 @@ async function submit() {
 </script>
 
 <template>
-  <view v-if="visible" class="auth-mask" :class="{ 'auth-page': standalone }" @click="close">
+  <view v-if="visible" class="auth-mask" :class="{ 'auth-page': standalone }">
+    <view v-if="!standalone" class="auth-backdrop" @click="close" @touchmove.stop.prevent />
     <view class="auth-sheet" @click.stop>
       <view class="auth-head">
-        <text class="auth-kicker">谛听 · 你的记录</text>
-        <text v-if="!standalone" class="auth-close" role="button" tabindex="0" @click="close">关闭</text>
+        <text class="auth-kicker">
+          谛听 · 你的记录
+        </text>
+        <text v-if="!standalone" class="auth-close" role="button" tabindex="0" @click="close">
+          关闭
+        </text>
       </view>
-      <text class="auth-title">{{ registering ? '先建一个账号' : '接着听，接着记' }}</text>
-      <text class="auth-desc">{{ purpose || '登录后，只有你能看见自己的记录。' }}</text>
+      <scroll-view :scroll-y="!standalone" class="auth-body">
+        <text class="auth-title">
+          {{ registering ? '先建一个账号' : '接着听，接着记' }}
+        </text>
+        <text class="auth-desc">
+          {{ purpose || '登录后，只有你能看见自己的记录。' }}
+        </text>
 
-      <view class="auth-form">
-        <text v-if="registering" class="auth-label">昵称（选填）</text>
-        <input
-          v-if="registering"
-          v-model="nickname"
-          class="auth-input auth-input-nickname"
-          type="text"
-          maxlength="32"
-          placeholder="想被怎么称呼"
-          @input="onNicknameInput"
-        >
-        <text class="auth-label">账号</text>
-        <input
-          v-model="username"
-          class="auth-input auth-input-username"
-          type="text"
-          maxlength="32"
-          autocomplete="username"
-          placeholder="输入你的账号"
-          @input="onUsernameInput"
-        >
-        <text class="auth-label">密码</text>
-        <input
-          v-model="password"
-          class="auth-input auth-input-password"
-          type="password"
-          password
-          maxlength="64"
-          :autocomplete="registering ? 'new-password' : 'current-password'"
-          placeholder="输入密码"
-          @input="onPasswordInput"
-          @confirm="submit"
-        >
-        <text v-if="registering" class="auth-label">手机号（选填）</text>
-        <input
-          v-if="registering"
-          v-model="phone"
-          class="auth-input auth-input-phone"
-          type="text"
-          maxlength="11"
-          placeholder="11 位手机号，可不填"
-          @input="onPhoneInput"
-        >
-        <text v-if="registering" class="auth-label">邮箱（选填）</text>
-        <input
-          v-if="registering"
-          v-model="email"
-          class="auth-input auth-input-email"
-          type="text"
-          maxlength="100"
-          placeholder="常用邮箱，可不填"
-          @input="onEmailInput"
-        >
-        <text v-if="registering" class="auth-label">邀请码（选填）</text>
-        <input
-          v-if="registering"
-          v-model="inviteCode"
-          class="auth-input auth-input-invite"
-          type="text"
-          maxlength="32"
-          placeholder="好友分享的邀请码，可不填"
-          @input="onInviteCodeInput"
-        >
-        <text v-if="errorText" class="auth-error" role="alert">{{ errorText }}</text>
-        <view v-if="registering" class="auth-consent">
-          <view
-            class="auth-checkbox"
-            :class="{ checked: agreed }"
-            role="checkbox"
-            :aria-checked="agreed"
-            tabindex="0"
-            @click="toggleAgreement"
-          >
-            <text v-if="agreed" class="auth-checkmark">✓</text>
-          </view>
-          <text class="auth-consent-text">
-            我已阅读并同意
-            <template v-for="(item, index) in agreementList" :key="item.key">
-              <text class="auth-link" @click="openAgreement(item.key)">《{{ item.title }}》</text>
-              <text v-if="index < agreementList.length - 1">、</text>
-            </template>
-            <text v-if="agreementList.length === 0">用户协议（正在载入…）</text>
+        <view class="auth-form">
+          <text v-if="registering" class="auth-label">
+            昵称（选填）
           </text>
+          <input
+            v-if="registering"
+            v-model="nickname"
+            class="auth-input auth-input-nickname"
+            type="text"
+            maxlength="32"
+            placeholder="想被怎么称呼"
+            @input="onNicknameInput"
+          >
+          <text class="auth-label">
+            账号
+          </text>
+          <input
+            v-model="username"
+            class="auth-input auth-input-username"
+            type="text"
+            maxlength="32"
+            autocomplete="username"
+            placeholder="输入你的账号"
+            @input="onUsernameInput"
+          >
+          <text class="auth-label">
+            密码
+          </text>
+          <input
+            v-model="password"
+            class="auth-input auth-input-password"
+            type="password"
+            password
+            maxlength="64"
+            :autocomplete="registering ? 'new-password' : 'current-password'"
+            placeholder="输入密码"
+            @input="onPasswordInput"
+            @confirm="submit"
+          >
+          <text v-if="registering" class="auth-label">
+            手机号（选填）
+          </text>
+          <input
+            v-if="registering"
+            v-model="phone"
+            class="auth-input auth-input-phone"
+            type="text"
+            maxlength="11"
+            placeholder="11 位手机号，可不填"
+            @input="onPhoneInput"
+          >
+          <text v-if="registering" class="auth-label">
+            邮箱（选填）
+          </text>
+          <input
+            v-if="registering"
+            v-model="email"
+            class="auth-input auth-input-email"
+            type="text"
+            maxlength="100"
+            placeholder="常用邮箱，可不填"
+            @input="onEmailInput"
+          >
+          <text v-if="registering" class="auth-label">
+            邀请码（选填）
+          </text>
+          <input
+            v-if="registering"
+            v-model="inviteCode"
+            class="auth-input auth-input-invite"
+            type="text"
+            maxlength="32"
+            placeholder="好友分享的邀请码，可不填"
+            @input="onInviteCodeInput"
+          >
+          <text v-if="errorText" class="auth-error" role="alert">
+            {{ errorText }}
+          </text>
+          <view v-if="registering" class="auth-consent">
+            <view
+              class="auth-checkbox"
+              :class="{ checked: agreed }"
+              role="checkbox"
+              :aria-checked="agreed"
+              tabindex="0"
+              @click="toggleAgreement"
+            >
+              <text v-if="agreed" class="auth-checkmark">
+                ✓
+              </text>
+            </view>
+            <text class="auth-consent-text">
+              我已阅读并同意
+              <template v-for="(item, index) in agreementList" :key="item.key">
+                <text class="auth-link" @click="openAgreement(item.key)">
+                  《{{ item.title }}》
+                </text>
+                <text v-if="index < agreementList.length - 1">
+                  、
+                </text>
+              </template>
+              <text v-if="agreementList.length === 0">
+                用户协议（正在载入…）
+              </text>
+            </text>
+          </view>
+          <button class="btn btn-main btn-block auth-submit" :disabled="busy" @click="submit">
+            {{ busy ? '请稍候…' : registering ? '注册并登录' : '账号密码登录' }}
+          </button>
+          <button class="auth-switch" :disabled="busy" @click="toggleMode">
+            {{ registering ? '已有账号？去登录' : '还没有账号？先注册' }}
+          </button>
+          <button v-if="skippable" class="auth-skip" :disabled="busy" @click="emit('skip')">
+            暂不登录，先看看
+          </button>
         </view>
-        <button class="btn btn-main btn-block auth-submit" :disabled="busy" @click="submit">
-          {{ busy ? '请稍候…' : registering ? '注册并登录' : '账号密码登录' }}
-        </button>
-        <button class="auth-switch" :disabled="busy" @click="toggleMode">
-          {{ registering ? '已有账号？去登录' : '还没有账号？先注册' }}
-        </button>
-        <button v-if="skippable" class="auth-skip" :disabled="busy" @click="emit('skip')">
-          暂不登录，先看看
-        </button>
-      </view>
+      </scroll-view>
     </view>
   </view>
 </template>
@@ -283,19 +316,35 @@ async function submit() {
   z-index: 110;
   display: flex;
   align-items: flex-end;
+}
+
+.auth-backdrop {
+  position: absolute;
+  inset: 0;
   background: rgba(46, 42, 38, 0.5);
 }
 
 .auth-sheet {
+  position: relative;
+  z-index: 1;
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 480px;
-  max-height: 90vh;
+  max-height: 84vh;
+  overflow: hidden;
   margin: 0 auto;
-  padding: 23px 22px max(28px, env(safe-area-inset-bottom));
-  overflow-y: auto;
+  padding: 20px 22px calc(24px + var(--window-bottom, 0px));
   border-radius: var(--r-lg) var(--r-lg) 0 0;
   background: var(--card);
+}
+
+.auth-body {
+  flex: 1;
+  min-height: 0;
+  max-height: 62vh;
+  width: 100%;
 }
 
 .auth-page {
@@ -310,12 +359,20 @@ async function submit() {
 .auth-page .auth-sheet {
   max-width: 440px;
   max-height: none;
+  overflow: visible;
+  padding: 23px 22px max(28px, env(safe-area-inset-bottom));
   margin: auto;
   border-radius: var(--r-lg);
   box-shadow: var(--sh);
 }
 
+.auth-page .auth-body {
+  flex: none;
+  max-height: none;
+}
+
 .auth-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;

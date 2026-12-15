@@ -141,7 +141,9 @@ test('门禁状态只在内存里：每次冷启动都要重新同意', () => {
 })
 
 test('授权页列出协议清单，同意与不同意都放行离开', async () => {
-  const first = pageHarness('pages/consent/index.vue')
+  const first = pageHarness('pages/consent/index.vue', {
+    deps: { '@/utils/onboard': { hasOnboarded: () => false } },
+  })
   assert.equal(first.state.loading.value, true)
   await first.hooks.onLoad({})
   assert.equal(first.state.loading.value, false)
@@ -149,27 +151,39 @@ test('授权页列出协议清单，同意与不同意都放行离开', async ()
   assert.match(first.template, /同意以上 \{\{ agreements\.length \}\} 份条款/)
   assert.match(first.template, /不同意，先看看/)
 
-  // 冷启动（没有上一页）→ 回首页
+  // 冷启动且尚未看过引导 → 回首页（由首页拉起引导页）
   await first.state.agree()
   assert.deepEqual(first.nav, ['/pages/home/index'])
 
-  // 被功能入口拦回来（栈内有页）→ 回原页
+  // 被功能入口拦回来（栈内有页）且不同意 → 回原页
   const second = pageHarness('pages/consent/index.vue', { pages: [{}, {}] })
   await second.hooks.onLoad({})
   second.state.decline()
   assert.deepEqual(second.nav, ['back'])
 })
 
-test('同意即放行，不再依赖登录态（登录在功能入口处理）', async () => {
-  // 未登录也直接同意离开：新后端没有微信 code 登录，登录推迟到上传等入口
-  const first = pageHarness('pages/consent/index.vue')
-  await first.hooks.onLoad({})
-  await first.state.agree()
-  assert.deepEqual(first.nav, ['/pages/home/index'])
+test('已看过引导且未登录时同意条款直接跳登录；已登录或未看过引导则进首页', async () => {
+  // 已看过引导 + 未登录（冷启动）→ 直接进登录页
+  const onboardedGuest = pageHarness('pages/consent/index.vue', {
+    deps: { '@/utils/onboard': { hasOnboarded: () => true } },
+  })
+  await onboardedGuest.hooks.onLoad({})
+  await onboardedGuest.state.agree()
+  assert.deepEqual(onboardedGuest.nav, ['/pages/login/index?returnTab=home'])
 
-  // 已有登录态：同样直接离开
+  // 从上传页被拦回 + 已看过引导 + 未登录 → 登录后回上传页
+  const fromUpload = pageHarness('pages/consent/index.vue', {
+    pages: [{ route: 'pages/upload/index' }, { route: 'pages/consent/index' }],
+    deps: { '@/utils/onboard': { hasOnboarded: () => true } },
+  })
+  await fromUpload.hooks.onLoad({})
+  await fromUpload.state.agree()
+  assert.deepEqual(fromUpload.nav, ['/pages/login/index?returnTab=upload'])
+
+  // 已有登录态：直接进首页
   const signedIn = pageHarness('pages/consent/index.vue', {
     store: { token: 'existing', userInfo: null, consentRequired: false, setLogin() {}, ensureLogin: async () => true },
+    deps: { '@/utils/onboard': { hasOnboarded: () => true } },
   })
   await signedIn.hooks.onLoad({})
   await signedIn.state.agree()
@@ -180,6 +194,7 @@ test('未登录同意后也放行；登录失败不再阻塞授权', async () =>
   // 授权与登录解耦：同意动作不会因为登录不可用而把人留在授权页
   const failed = pageHarness('pages/consent/index.vue', {
     store: { token: '', userInfo: null, consentRequired: false, setLogin() {}, ensureLogin: async () => false },
+    deps: { '@/utils/onboard': { hasOnboarded: () => false } },
   })
   await failed.hooks.onLoad({})
   await failed.state.agree()

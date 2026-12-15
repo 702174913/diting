@@ -317,3 +317,32 @@ test('安心页集成账号设置、退出登录、积分明细与到期日、�
   assert.ok(template.indexOf('points-card') < template.indexOf('我们不做的事'))
   assert.ok(template.indexOf('invite-card') < template.indexOf('我们不做的事'))
 })
+
+test('底部弹层锁定宿主页面滚动并限制内部 scroll-view 高度不溢出', () => {
+  const sheets = [
+    'components/PointsTransactionsSheet.vue',
+    'components/AccountSettingsSheet.vue',
+    'components/ConsentSheet.vue',
+    'components/SurveySheet.vue',
+  ]
+  for (const rel of sheets) {
+    const raw = fs.readFileSync(path.join(SRC, rel), 'utf8')
+    const compiled = compileSfc(rel, `sheet-scroll-${rel}`)
+    assert.match(compiled.template, /class="backdrop"[\s\S]*@touchmove\.stop\.prevent/, `${rel} should lock backdrop touchmove`)
+    assert.match(compiled.template, /<scroll-view[^>]*scroll-y/, `${rel} should use bounded scroll-view`)
+    assert.match(raw, /overflow:\s*hidden;/, `${rel} should clip outer .sheet overflow`)
+    assert.match(raw, /max-height:\s*8[0-4]vh;/, `${rel} should constrain sheet max-height`)
+    assert.doesNotMatch(raw, /(?:^|[\s{;])height:\s*50vh;/, `${rel} should not hardcode fixed body height`)
+  }
+
+  const loginRaw = fs.readFileSync(path.join(SRC, 'components/AccountLoginSheet.vue'), 'utf8')
+  const loginCompiled = compileSfc('components/AccountLoginSheet.vue', 'login-scroll')
+  assert.match(loginCompiled.template, /class="auth-backdrop"[\s\S]*@touchmove\.stop\.prevent/)
+  assert.match(loginCompiled.template, /<scroll-view[^>]*:scroll-y="!standalone"/)
+  assert.match(loginRaw, /overflow:\s*hidden;/)
+
+  for (const host of ['pages/about/index.vue', 'pages/upload/index.vue']) {
+    const compiled = compileSfc(host, `host-scroll-${host}`)
+    assert.match(compiled.template, /<page-meta\s+:page-style="sheetOpen \? 'overflow: hidden;' : ''"/, `${host} should bind page-meta overflow lock`)
+  }
+})

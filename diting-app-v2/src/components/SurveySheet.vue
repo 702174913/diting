@@ -34,9 +34,10 @@ function choose(questionId: string, option: string) {
 </script>
 
 <template>
-  <view v-if="visible" class="mask" @click="emit('cancel')">
+  <view v-if="visible" class="mask">
+    <view class="backdrop" @click="emit('cancel')" @touchmove.stop.prevent />
     <view class="sheet" @click.stop>
-      <view class="head">
+      <view class="head" @touchmove.stop.prevent>
         <view class="head-l">
           <text class="sheet-title">
             提交前，问你 {{ questions.length }} 个问题
@@ -46,7 +47,7 @@ function choose(questionId: string, option: string) {
         <text class="close" role="button" tabindex="0" @click="emit('cancel')">✕</text>
       </view>
 
-      <view class="qs">
+      <scroll-view scroll-y class="qs">
         <view v-for="(question, index) in questions" :key="question.id" class="q">
           <view class="q-head">
             <text class="q-no">{{ index + 1 }}</text>
@@ -67,9 +68,9 @@ function choose(questionId: string, option: string) {
             </view>
           </view>
         </view>
-      </view>
+      </scroll-view>
 
-      <view class="foot">
+      <view class="foot" @touchmove.stop.prevent>
         <text class="foot-note">
           {{ complete ? `${questions.length} 题都选好了` : `还有 ${missing} 题没选` }}
         </text>
@@ -92,15 +93,23 @@ function choose(questionId: string, option: string) {
   z-index: 100;
   display: flex;
   align-items: flex-end;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
   background: rgba(46, 42, 38, 0.45);
 }
 
 .sheet {
+  position: relative;
+  z-index: 1;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-height: 92vh;
+  max-height: 84vh;
+  overflow: hidden;
   padding: 20px 20px 24px;
   /* H5 下 tabBar 会盖住弹层底部，用 uni-h5 注入的 --window-bottom 让开（小程序端为 0px） */
   padding-bottom: calc(24px + var(--window-bottom, 0px));
@@ -109,6 +118,7 @@ function choose(questionId: string, option: string) {
 }
 
 .head {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   gap: 12px;
@@ -146,8 +156,9 @@ function choose(questionId: string, option: string) {
 .qs {
   flex: 1;
   min-height: 0;
+  max-height: 52vh;
+  width: 100%;
   padding: 2px 0 6px;
-  overflow-y: auto;
 }
 
 .q {
@@ -241,6 +252,7 @@ function choose(questionId: string, option: string) {
 }
 
 .foot {
+  flex-shrink: 0;
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }

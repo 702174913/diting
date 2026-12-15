@@ -134,9 +134,10 @@ function submit() {
 </script>
 
 <template>
-  <view v-if="visible" class="mask" @click="emit('close')">
+  <view v-if="visible" class="mask">
+    <view class="backdrop" @click="emit('close')" @touchmove.stop.prevent />
     <view class="sheet" @click.stop>
-      <view class="head">
+      <view class="head" @touchmove.stop.prevent>
         <text class="title">
           {{ mode === 'profile' ? '修改个人资料' : '修改密码' }}
         </text>
@@ -145,89 +146,93 @@ function submit() {
         </text>
       </view>
 
-      <template v-if="mode === 'profile'">
-        <text class="label">
-          昵称
-        </text>
-        <input
-          v-model="nickname"
-          class="input"
-          type="text"
-          maxlength="32"
-          placeholder="想被怎么称呼"
-          @input="onNicknameInput"
-        >
-        <text class="label">
-          手机号（选填）
-        </text>
-        <input
-          v-model="phone"
-          class="input"
-          type="text"
-          maxlength="11"
-          placeholder="11 位手机号，可留空"
-          @input="onPhoneInput"
-        >
-        <text class="label">
-          邮箱（选填）
-        </text>
-        <input
-          v-model="email"
-          class="input"
-          type="text"
-          maxlength="100"
-          placeholder="常用邮箱，可留空"
-          @input="onEmailInput"
-        >
-      </template>
+      <scroll-view scroll-y class="body">
+        <template v-if="mode === 'profile'">
+          <text class="label">
+            昵称
+          </text>
+          <input
+            v-model="nickname"
+            class="input"
+            type="text"
+            maxlength="32"
+            placeholder="想被怎么称呼"
+            @input="onNicknameInput"
+          >
+          <text class="label">
+            手机号（选填）
+          </text>
+          <input
+            v-model="phone"
+            class="input"
+            type="text"
+            maxlength="11"
+            placeholder="11 位手机号，可留空"
+            @input="onPhoneInput"
+          >
+          <text class="label">
+            邮箱（选填）
+          </text>
+          <input
+            v-model="email"
+            class="input"
+            type="text"
+            maxlength="100"
+            placeholder="常用邮箱，可留空"
+            @input="onEmailInput"
+          >
+        </template>
 
-      <template v-else>
-        <text class="label">
-          原密码
-        </text>
-        <input
-          v-model="oldPassword"
-          class="input"
-          type="password"
-          password
-          maxlength="64"
-          placeholder="输入当前密码"
-          @input="onOldPasswordInput"
-        >
-        <text class="label">
-          新密码（6–64 位）
-        </text>
-        <input
-          v-model="newPassword"
-          class="input"
-          type="password"
-          password
-          maxlength="64"
-          placeholder="输入新密码"
-          @input="onNewPasswordInput"
-        >
-        <text class="label">
-          确认新密码
-        </text>
-        <input
-          v-model="confirmPassword"
-          class="input"
-          type="password"
-          password
-          maxlength="64"
-          placeholder="再次输入新密码"
-          @input="onConfirmPasswordInput"
-          @confirm="submit"
-        >
-      </template>
+        <template v-else>
+          <text class="label">
+            原密码
+          </text>
+          <input
+            v-model="oldPassword"
+            class="input"
+            type="password"
+            password
+            maxlength="64"
+            placeholder="输入当前密码"
+            @input="onOldPasswordInput"
+          >
+          <text class="label">
+            新密码（6–64 位）
+          </text>
+          <input
+            v-model="newPassword"
+            class="input"
+            type="password"
+            password
+            maxlength="64"
+            placeholder="输入新密码"
+            @input="onNewPasswordInput"
+          >
+          <text class="label">
+            确认新密码
+          </text>
+          <input
+            v-model="confirmPassword"
+            class="input"
+            type="password"
+            password
+            maxlength="64"
+            placeholder="再次输入新密码"
+            @input="onConfirmPasswordInput"
+            @confirm="submit"
+          >
+        </template>
 
-      <text v-if="errorText" class="err">
-        {{ errorText }}
-      </text>
+        <text v-if="errorText" class="err">
+          {{ errorText }}
+        </text>
+      </scroll-view>
 
-      <button class="btn btn-main btn-block submit-btn" :disabled="busy" @click="submit">
-        {{ busy ? '提交中…' : mode === 'profile' ? '保存资料' : '确认修改密码' }}
-      </button>
+      <view class="foot" @touchmove.stop.prevent>
+        <button class="btn btn-main btn-block submit-btn" :disabled="busy" @click="submit">
+          {{ busy ? '提交中…' : mode === 'profile' ? '保存资料' : '确认修改密码' }}
+        </button>
+      </view>
     </view>
   </view>
 </template>
@@ -242,20 +247,42 @@ function submit() {
   z-index: 110;
   display: flex;
   align-items: flex-end;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
   background: rgba(46, 42, 38, 0.45);
 }
 
 .sheet {
+  position: relative;
+  z-index: 1;
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  max-height: 85vh;
-  overflow-y: auto;
-  padding: 20px 22px calc(28px + var(--window-bottom, 0px));
+  max-height: 82vh;
+  overflow: hidden;
+  padding: 20px 22px calc(24px + var(--window-bottom, 0px));
   background: var(--card);
   border-radius: var(--r-lg) var(--r-lg) 0 0;
 }
 
+.body {
+  flex: 1;
+  min-height: 0;
+  max-height: 54vh;
+  width: 100%;
+}
+
+.foot {
+  flex-shrink: 0;
+  padding-top: 14px;
+}
+
 .head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -301,6 +328,6 @@ function submit() {
 }
 
 .submit-btn {
-  margin-top: 18px;
+  margin-top: 4px;
 }
 </style>

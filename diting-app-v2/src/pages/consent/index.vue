@@ -5,7 +5,7 @@
  * 协议清单来自公共接口 `GET /api/legal/{key}`，后端增删一份，这里跟着变，
  * 前端不写死数量；接口不可用时用同一份兜底清单。
  *
- * 同意 → 直接进首页；上传等动作会在入口处再要求登录（新后端为账号密码登录）。
+ * 同意 → 若已看过引导且未登录，直接跳登录页；否则进首页（未看过引导时由首页进引导页）。
  * 不同意 → 也能进首页浏览，但上传等入口会再引导回本页。
  */
 import { onLoad, onShareAppMessage } from '@dcloudio/uni-app'
@@ -13,9 +13,14 @@ import { ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
 import type { AgreementItem } from '@/api/agreement'
 import { fetchAgreements } from '@/api/agreement'
+import { useUserStore } from '@/stores/user'
 import { markAgreed, markDeclined } from '@/utils/consentGate'
+import type { ReturnTab } from '@/utils/h5Auth'
+import { hasOnboarded } from '@/utils/onboard'
 import { captureParentUserId } from '@/utils/referral'
 import { useShareContent } from '@/utils/share'
+
+const userStore = useUserStore()
 
 const agreements = ref<AgreementItem[]>([])
 const loading = ref(true)
@@ -48,6 +53,21 @@ function leave() {
   uni.switchTab({ url: '/pages/home/index' })
 }
 
+function returnTabFromCaller(): ReturnTab {
+  const pages = getCurrentPages()
+  const prevRoute = pages.length > 1 ? pages[pages.length - 2]?.route : ''
+  if (prevRoute === 'pages/upload/index') {
+    return 'upload'
+  }
+  if (prevRoute === 'pages/history/index') {
+    return 'history'
+  }
+  if (prevRoute === 'pages/about/index') {
+    return 'about'
+  }
+  return 'home'
+}
+
 async function agree() {
   if (busy.value) {
     return
@@ -55,6 +75,10 @@ async function agree() {
   busy.value = true
   markAgreed()
   busy.value = false
+  if (hasOnboarded() && !userStore.token) {
+    uni.redirectTo({ url: `/pages/login/index?returnTab=${returnTabFromCaller()}` })
+    return
+  }
   leave()
 }
 

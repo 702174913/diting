@@ -111,9 +111,10 @@ watch(() => props.visible, (open) => {
 </script>
 
 <template>
-  <view v-if="visible" class="mask" @click="emit('close')">
+  <view v-if="visible" class="mask">
+    <view class="backdrop" @click="emit('close')" @touchmove.stop.prevent />
     <view class="sheet" @click.stop>
-      <view class="head">
+      <view class="head" @touchmove.stop.prevent>
         <text class="title">
           积分明细
         </text>
@@ -122,7 +123,7 @@ watch(() => props.visible, (open) => {
         </text>
       </view>
 
-      <view class="tabs">
+      <view class="tabs" @touchmove.stop.prevent>
         <view
           v-for="tab in tabs"
           :key="tab.key"
@@ -188,13 +189,21 @@ watch(() => props.visible, (open) => {
   z-index: 110;
   display: flex;
   align-items: flex-end;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
   background: rgba(46, 42, 38, 0.45);
 }
 
 .sheet {
+  position: relative;
+  z-index: 1;
   box-sizing: border-box;
   width: 100%;
   max-height: 82vh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   padding: 20px 20px calc(24px + var(--window-bottom, 0px));
@@ -203,6 +212,7 @@ watch(() => props.visible, (open) => {
 }
 
 .head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -222,6 +232,7 @@ watch(() => props.visible, (open) => {
 }
 
 .tabs {
+  flex-shrink: 0;
   display: flex;
   gap: 8px;
   margin-bottom: 12px;
@@ -248,7 +259,10 @@ watch(() => props.visible, (open) => {
 }
 
 .body {
-  height: 50vh;
+  flex: 1;
+  min-height: 0;
+  max-height: 54vh;
+  width: 100%;
 }
 
 .state {

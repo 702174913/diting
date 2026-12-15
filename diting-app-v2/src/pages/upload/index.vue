@@ -213,6 +213,7 @@ const surveyVisible = ref(false)
 const surveyAnswers = ref<SurveyPicks>({})
 const surveyQuestions = ref<SurveyQuestion[]>([])
 const pointsSummary = ref<PointsSummary | null>(null)
+const sheetOpen = computed(() => sheetVisible.value || surveyVisible.value)
 
 /** 本次提交的预计积分消耗（拿到积分概览后实时随待传文件重算） */
 const costEstimate = computed(() => {
@@ -396,6 +397,7 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <page-meta :page-style="sheetOpen ? 'overflow: hidden;' : ''" />
   <view class="page">
     <StatusBar />
 

@@ -59,52 +59,60 @@ const confirmLabel = computed(() => {
 </script>
 
 <template>
-  <view v-if="visible" class="mask" @click="emit('cancel')">
+  <view v-if="visible" class="mask">
+    <view class="backdrop" @click="emit('cancel')" @touchmove.stop.prevent />
     <view class="sheet" @click.stop>
-      <text class="sheet-title">
-        确认提交与积分消耗
-      </text>
-      <text v-if="filename" class="sheet-file">
-        {{ filename }}
-      </text>
-
-      <view class="cost-box" :class="{ 'cost-box-warn': costEstimate?.insufficient }">
-        <view class="cost-head">
-          <text class="cost-label">本次消耗积分</text>
-          <text class="cost-value" :class="{ 'cost-value-warn': costEstimate?.insufficient }">
-            {{ costHeadline }}
-          </text>
-        </view>
-        <view v-if="costEstimate && costEstimate.breakdown.length" class="cost-lines">
-          <text v-for="line in costEstimate.breakdown" :key="line" class="cost-line">
-            {{ line }}
-          </text>
-        </view>
-        <text v-if="costEstimate" class="cost-meta">
-          当前可用 {{ costEstimate.balance }} 积分 · 任务失败自动退回
+      <view class="head" @touchmove.stop.prevent>
+        <text class="sheet-title">
+          确认提交与积分消耗
         </text>
-        <text v-else class="cost-meta">
-          暂未获取到费率，提交时按系统标准核算 · 任务失败自动退回
-        </text>
-        <text v-if="costEstimate?.insufficient" class="cost-warn">
-          还差 {{ costEstimate.totalCost - costEstimate.balance }} 积分，每日签到可得 {{ costEstimate.checkinReward }} 积分
+        <text v-if="filename" class="sheet-file">
+          {{ filename }}
         </text>
       </view>
 
-      <view v-for="(item, index) in promises" :key="item" class="li" :class="{ 'li-last': index === promises.length - 1 }">
-        <text class="li-k">✓</text>
-        <text class="li-t">{{ item }}</text>
+      <scroll-view scroll-y class="body">
+        <view class="cost-box" :class="{ 'cost-box-warn': costEstimate?.insufficient }">
+          <view class="cost-head">
+            <text class="cost-label">本次消耗积分</text>
+            <text class="cost-value" :class="{ 'cost-value-warn': costEstimate?.insufficient }">
+              {{ costHeadline }}
+            </text>
+          </view>
+          <view v-if="costEstimate && costEstimate.breakdown.length" class="cost-lines">
+            <text v-for="line in costEstimate.breakdown" :key="line" class="cost-line">
+              {{ line }}
+            </text>
+          </view>
+          <text v-if="costEstimate" class="cost-meta">
+            当前可用 {{ costEstimate.balance }} 积分 · 任务失败自动退回
+          </text>
+          <text v-else class="cost-meta">
+            暂未获取到费率，提交时按系统标准核算 · 任务失败自动退回
+          </text>
+          <text v-if="costEstimate?.insufficient" class="cost-warn">
+            还差 {{ costEstimate.totalCost - costEstimate.balance }} 积分，每日签到可得 {{ costEstimate.checkinReward }} 积分
+          </text>
+        </view>
+
+        <view v-for="(item, index) in promises" :key="item" class="li" :class="{ 'li-last': index === promises.length - 1 }">
+          <text class="li-k">✓</text>
+          <text class="li-t">{{ item }}</text>
+        </view>
+      </scroll-view>
+
+      <view class="foot" @touchmove.stop.prevent>
+        <button
+          class="btn btn-main btn-block sheet-confirm"
+          :disabled="Boolean(costEstimate?.insufficient)"
+          @click="emit('confirm')"
+        >
+          {{ confirmLabel }}
+        </button>
+        <button class="btn btn-soft btn-block sheet-cancel" @click="emit('cancel')">
+          再想想
+        </button>
       </view>
-      <button
-        class="btn btn-main btn-block sheet-confirm"
-        :disabled="Boolean(costEstimate?.insufficient)"
-        @click="emit('confirm')"
-      >
-        {{ confirmLabel }}
-      </button>
-      <button class="btn btn-soft btn-block sheet-cancel" @click="emit('cancel')">
-        再想想
-      </button>
     </view>
   </view>
 </template>
@@ -119,25 +127,50 @@ const confirmLabel = computed(() => {
   z-index: 100;
   display: flex;
   align-items: flex-end;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
   background: rgba(46, 42, 38, 0.45);
 }
 
 .sheet {
+  position: relative;
+  z-index: 1;
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  max-height: 90vh;
-  /* 兜底：不支持 CSS 变量的环境保持改动前的 32px */
-  padding: 24px 22px 32px;
+  max-height: 82vh;
+  overflow: hidden;
+  /* 兜底：不支持 CSS 变量的环境保持改动前的 28px */
+  padding: 22px 22px 28px;
   /*
     uni-app H5 把 tabBar 渲染成 DOM（z-index: 998），会盖住 z-index: 100 的弹层底部。
     --window-bottom 由 uni-h5 注入到 document.documentElement，无需自己算 tabBar 高度：
       H5 端 = tabBar 高度 + env(safe-area-inset-bottom)（已含安全区，不要再加一次 env()）
       小程序端未定义 -> 走 0px 兜底，原生 tabBar 本就在 window 之外
   */
-  padding-bottom: calc(32px + var(--window-bottom, 0px));
-  overflow-y: auto;
+  padding-bottom: calc(28px + var(--window-bottom, 0px));
   background: var(--card);
   border-radius: var(--r-lg) var(--r-lg) 0 0;
+}
+
+.head {
+  flex-shrink: 0;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  max-height: 50vh;
+  width: 100%;
+}
+
+.foot {
+  flex-shrink: 0;
+  padding-top: 12px;
 }
 
 .sheet-title {
@@ -217,7 +250,7 @@ const confirmLabel = computed(() => {
 }
 
 .sheet-confirm {
-  margin-top: 16px;
+  margin-top: 4px;
 }
 
 .sheet-confirm[disabled] {
