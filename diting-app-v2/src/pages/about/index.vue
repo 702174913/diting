@@ -270,46 +270,6 @@ function handlePasswordChanged() {
   openLogin()
 }
 
-function logoutHint(): string {
-  // #ifdef H5
-  return '退出后需要重新输入账号密码登录，确定退出吗？'
-  // #endif
-  // #ifndef H5
-  return '退出后需要重新登录，确定退出吗？'
-  // #endif
-}
-
-function confirmLogout() {
-  if (!userStore.token) {
-    return
-  }
-  const doLogout = () => {
-    userStore.clear()
-    points.value = null
-    invite.value = null
-    uni.showToast({ title: '已退出登录', icon: 'none' })
-    // H5 去账号密码登录页；小程序退出后留在当前页展示未登录状态，避免静默登录立刻把人又登回去
-    if (IS_H5) {
-      void openLogin()
-    }
-  }
-  if (typeof uni?.showModal !== 'function') {
-    doLogout()
-    return
-  }
-  uni.showModal({
-    title: '退出登录',
-    content: logoutHint(),
-    confirmText: '退出',
-    cancelText: '取消',
-    success: (res) => {
-      if (res.confirm) {
-        doLogout()
-      }
-    },
-  })
-}
-
 onShow(() => {
   // 已注销的用户仍可从安心页进入清理状态，不应被 H5 登录门禁拦回登录页。
   if (!userStore.token && getDeletionReceipt()) {
@@ -345,9 +305,6 @@ onShow(() => {
         <view class="profile-meta">
           <text class="profile-name">{{ accountName }}</text>
           <text v-if="accountSub" class="profile-sub">{{ accountSub }}</text>
-        </view>
-        <view class="logout-pill" role="button" tabindex="0" @click="confirmLogout">
-          <text class="logout-pill-t">退出登录</text>
         </view>
       </view>
       <view class="profile-actions">
@@ -649,20 +606,6 @@ onShow(() => {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.logout-pill {
-  flex: none;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: #fdf2ef;
-  border: 1px solid #f2ccc2;
-}
-
-.logout-pill-t {
-  font-size: 12px;
-  font-weight: 500;
-  color: #c23b22;
 }
 
 .profile-actions {

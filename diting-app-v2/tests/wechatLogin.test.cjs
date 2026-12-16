@@ -298,7 +298,7 @@ test('平台常量：源码未预处理时按非 H5 处理，H5 由条件编译�
   assert.match(source, /#ifndef H5[\s\S]*h5 = false/)
 })
 
-test('安心页的修改密码入口只在 H5 展示，非 H5 退出文案不提示输入账号密码', () => {
+test('安心页的修改密码入口只在 H5 展示且不提供退出登录入口', () => {
   const source = fs.readFileSync(path.join(SRC, 'pages/about/index.vue'), 'utf8')
   const passwordIndex = source.indexOf('修改密码')
   assert.ok(passwordIndex > 0)
@@ -306,9 +306,5 @@ test('安心页的修改密码入口只在 H5 展示，非 H5 退出文案不提
   const after = source.indexOf('<!-- #endif -->', passwordIndex)
   assert.ok(before > 0 && after > before)
   assert.doesNotMatch(source.slice(before, after), /<!-- #ifndef H5 -->/)
-
-  const hintStart = source.indexOf('function logoutHint()')
-  const hintBlock = source.slice(hintStart, source.indexOf('function confirmLogout()', hintStart))
-  assert.match(hintBlock, /#ifdef H5[\s\S]*重新输入账号密码登录/)
-  assert.match(hintBlock, /#ifndef H5[\s\S]*退出后需要重新登录/)
+  assert.doesNotMatch(source, /退出登录|confirmLogout/)
 })

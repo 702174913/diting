@@ -299,11 +299,11 @@ test('账号设置弹层支持修改资料与修改密码并做本地校验', as
   assert.equal(emitted.at(-1)[0], 'passwordChanged')
 })
 
-test('安心页集成账号设置、退出登录、积分明细与到期日、完整邀请信息且置顶展示', () => {
+test('安心页集成账号设置、积分明细与到期日、完整邀请信息且置顶展示（无退出登录入口）', () => {
   const { template } = compileSfc('pages/about/index.vue', 'about-full')
   assert.match(template, /修改个人资料/)
   assert.match(template, /修改密码/)
-  assert.match(template, /退出登录/)
+  assert.doesNotMatch(template, /退出登录/)
   assert.match(template, /登录 \/ 注册账号/)
   assert.match(template, /查看积分明细/)
   assert.match(template, /nextExpiryAt/)
