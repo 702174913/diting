@@ -5,12 +5,17 @@ export interface UserResponse {
   id: number
   username: string
   nickname: string
-  phone: string
-  email: string
+  phone: string | null
+  email: string | null
   role: 'USER' | 'ADMIN'
   status: 'ACTIVE' | 'DISABLED'
   pointsBalance: number
   inviteCode: string
+  /** 是否已绑定手机号 / 是否仍需要完成微信手机号授权 */
+  phoneBound?: boolean
+  needPhoneAuth?: boolean
+  /** 是否已开启积分到期订阅提醒 */
+  expirySubscribeEnabled?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -34,6 +39,9 @@ export interface UserInfo {
   /** 新后端字段：积分余额与邀请码（/api/client/user/me） */
   pointsBalance?: number
   inviteCode?: string
+  phoneBound?: boolean
+  needPhoneAuth?: boolean
+  expirySubscribeEnabled?: boolean
 }
 
 export interface LoginResult {
@@ -260,6 +268,22 @@ export interface PointsSummary {
   pdfDownloadCost: number
   expiringSoonPoints: number
   nextExpiryAt: string | null
+  /** 当前连续签到天数 */
+  streakDays?: number
+  /** 连续签到每满 7 天的额外奖励积分 */
+  nextStreakReward?: number
+  /** 今日连续签到奖励是否已领取 */
+  streakRewardClaimed?: boolean
+  /** 当前用户首次录音质检是否仍免录音时长费 */
+  firstAudioFree?: boolean
+  /** 首次完成质检奖励积分 */
+  firstQcReward?: number
+  firstQcRewardClaimed?: boolean
+  /** 手机号授权注册奖励积分 */
+  phoneRegisterReward?: number
+  phoneRegisterRewardClaimed?: boolean
+  /** 积分到期订阅消息模板 ID；为空表示未配置 */
+  expirySubscribeTemplateId?: string | null
 }
 
 /** 积分明细（GET /api/client/points/transactions） */
@@ -276,12 +300,24 @@ export interface PointTransaction {
 /** 邀请概览（GET /api/client/invite） */
 export interface InviteSummary {
   inviteCode: string
+  /** 小程序页面路径 */
   invitePath: string
+  /** 旧 H5 复制链接路径 */
+  h5InvitePath?: string
+  miniProgramPath?: string
   inviteCount: number
   todayRewardCount: number
   rewardPerInvite: number
   totalReward: number
   dailyLimit: number
+  dailyPointLimit?: number
+  todayRewardPoints?: number
+  todayRewardRemaining?: number
+  monthlyPointLimit?: number
+  monthlyRewardPoints?: number
+  monthlyRewardRemaining?: number
+  monthlyValidCountLimit?: number
+  monthlyValidCount?: number
   invitees: { userId: number, username: string, nickname: string, registeredAt: string }[]
 }
 
@@ -304,6 +340,8 @@ export interface PopupDecision {
   basis: string
   evidence: string[]
   sources: string[]
+  /** 后端返回的自然语言来源文案（原始 popupId / popupAnswer 保留用于计算） */
+  sourceText?: string | null
   escalate: boolean
   escalateNote: string | null
   popupId: string
@@ -369,6 +407,7 @@ export interface QcViolation {
   status: 'violation' | 'no_violation' | 'conflict' | 'suspect_miss' | null
   source: string | null
   confidence: number | null
+  sourceText?: string | null
   popupId: string | null
   popupAnswer: string | null
   popupBasis: string | null

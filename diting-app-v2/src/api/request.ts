@@ -10,6 +10,8 @@ export interface Envelope<T> {
   code: number
   message: string | null
   data: T
+  /** 细分业务错误标识，例如 PHONE_AUTH_REQUIRED */
+  errorCode?: string | null
 }
 
 const SUCCESS_CODE = 0
@@ -49,15 +51,26 @@ export interface RequestOptions {
 export const BASE_URL = (import.meta.env.VITE_BASE_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '')
 
 let unauthorizedHandler: (() => void) | null = null
+let phoneAuthRequiredHandler: (() => void) | null = null
 
 /** 登录态失效（401）时由 store 注册的回调负责清理内存状态与引导重新登录 */
 export function onUnauthorized(handler: () => void) {
   unauthorizedHandler = handler
 }
 
+/** 未完成微信手机号授权（403 PHONE_AUTH_REQUIRED）时由 store 注册的回调负责引导授权 */
+export function onPhoneAuthRequired(handler: () => void) {
+  phoneAuthRequiredHandler = handler
+}
+
 function handleUnauthorized() {
   clearToken()
   unauthorizedHandler?.()
+}
+
+function symbolOf(body: Envelope<unknown> | undefined, code: number): string | null {
+  const errorCode = typeof body?.errorCode === 'string' ? body.errorCode.trim() : ''
+  return errorCode || symbolFor(code)
 }
 
 /** 把 HTTP/业务码翻译成本项目 errors.ts 认识的 symbol */
@@ -99,17 +112,25 @@ export function encodeQuery(data: Record<string, unknown> | undefined): string {
 export function unwrapEnvelope<T>(raw: unknown, statusCode: number, token: string): T {
   const body = raw as Envelope<T> | undefined
   const code = statusCode >= 400 ? statusCode : body?.code
-  if (isTokenExpiredCode(code ?? 0) && token === getToken()) {
+  if (isTokenExpiredCode(code ?? 0) && Boolean(token) && token === getToken()) {
     handleUnauthorized()
   }
   if (statusCode >= 400) {
-    throw new ApiError(statusCode, body?.message || `请求失败（HTTP ${statusCode}）`, symbolFor(statusCode))
+    const symbol = symbolOf(body, statusCode)
+    if (symbol === 'PHONE_AUTH_REQUIRED' && Boolean(token) && token === getToken()) {
+      phoneAuthRequiredHandler?.()
+    }
+    throw new ApiError(statusCode, body?.message || `请求失败（HTTP ${statusCode}）`, symbol)
   }
   if (!body || typeof body.code !== 'number') {
     throw new ApiError(statusCode, `响应格式不符合预期（HTTP ${statusCode}）`)
   }
   if (body.code !== SUCCESS_CODE) {
-    throw new ApiError(body.code, body.message || '请求失败', symbolFor(body.code))
+    const symbol = symbolOf(body, body.code)
+    if (symbol === 'PHONE_AUTH_REQUIRED' && Boolean(token) && token === getToken()) {
+      phoneAuthRequiredHandler?.()
+    }
+    throw new ApiError(body.code, body.message || '请求失败', symbol)
   }
   return body.data
 }

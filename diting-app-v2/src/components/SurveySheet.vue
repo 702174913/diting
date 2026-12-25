@@ -44,7 +44,7 @@ function choose(questionId: string, option: string) {
           </text>
           <text class="sheet-sub">只用于本次判读口径，不会对外提供。</text>
         </view>
-        <text class="close" role="button" tabindex="0" @click="emit('cancel')">✕</text>
+        <text class="close" role="button" tabindex="0" aria-label="关闭" @click="emit('cancel')">✕</text>
       </view>
 
       <scroll-view scroll-y class="qs">
@@ -90,7 +90,7 @@ function choose(questionId: string, option: string) {
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 100;
+  z-index: 1000;
   display: flex;
   align-items: flex-end;
 }
@@ -147,7 +147,12 @@ function choose(questionId: string, option: string) {
 
 .close {
   flex: none;
-  padding: 2px 2px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -10px -12px -6px 0;
   font-size: 15px;
   color: var(--ink-3);
 }

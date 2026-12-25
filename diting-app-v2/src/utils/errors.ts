@@ -23,6 +23,8 @@ export function messageOf(error: unknown): string {
         return '服务还没配置好，请联系管理员'
       case 'UNAUTHORIZED':
         return '登录已过期，请重新进入'
+      case 'PHONE_AUTH_REQUIRED':
+        return error.message || '请先完成手机号授权'
       case 'FORBIDDEN':
         return '没有权限执行这个操作'
       case 'CONFLICT':

@@ -62,7 +62,7 @@ function pageHarness(page, options = {}) {
     '@/utils/audioDuration': { readAudioDurationMs: options.readAudioDurationMs || (async () => 60_000) },
     '@/utils/errors': { messageOf: () => '加载失败，请重试' },
     '@/utils/choose': {
-      MAX_IMAGES: 9,
+      MAX_IMAGES: 10,
       isImage: file => /\.(?:png|jpe?g|webp)$/i.test(file.name),
       releaseChosenFile() {},
       chooseAudioFile: async () => null,
@@ -305,13 +305,13 @@ test('选中超长录音立即拦截，保留之前的文件且不上传', async
       chooseAudioFile: async () => ({ name: 'long.mp3', path: 'blob:long', size: 100 }),
       releaseChosenFile: file => released.push(file.path),
     },
-    readAudioDurationMs: async () => 600_001,
+    readAudioDurationMs: async () => 1_200_001,
   })
   h.state.pendingFiles.value = [{ name: 'old.mp3', path: 'blob:old', size: 100, durationMs: 10_000 }]
   await h.state.chooseFile()
   assert.equal(h.state.pendingFiles.value[0].name, 'old.mp3')
   assert.deepEqual(released, ['blob:long'])
-  assert.match(h.toasts.at(-1).title, /超过 600 秒/)
+  assert.match(h.toasts.at(-1).title, /超过 20 分钟/)
 })
 
 test('提交任务时带上弹框作答；答案提交后清空', async () => {

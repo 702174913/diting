@@ -338,3 +338,38 @@ test('同意之后上传不再被门禁拦', async () => {
   assert.equal(upload.state.surveyVisible.value, true)
   assert.deepEqual(upload.nav, [])
 })
+
+test('未同意条款时：首页与记录页删除操作拦回授权页且不发删除请求', async () => {
+  const gate = freshGate()
+  gate.markDeclined()
+  let deleteCalls = 0
+  const recordStub = {
+    RECORD_DELETE_SUPPORTED: true,
+    fetchTaskList: async () => ({ items: [], total: 0 }),
+    deleteRecording: async () => {
+      deleteCalls += 1
+      return { status: 'DELETED' }
+    },
+  }
+  const uniStub = {
+    showModal: options => options.success?.({ confirm: true }),
+  }
+
+  const home = pageHarness('pages/home/index.vue', {
+    store: { token: 'tok', userInfo: null, consentRequired: false, ensureLogin: async () => true },
+    deps: { '@/utils/consentGate': gate, '@/api/record': recordStub },
+    uni: uniStub,
+  })
+  await home.state.remove({ id: 1, title: '测试录音' })
+  assert.equal(deleteCalls, 0)
+  assert.deepEqual(home.nav, ['/pages/consent/index'])
+
+  const history = pageHarness('pages/history/index.vue', {
+    store: { token: 'tok', userInfo: null, consentRequired: false, ensureLogin: async () => true },
+    deps: { '@/utils/consentGate': gate, '@/api/record': recordStub },
+    uni: uniStub,
+  })
+  await history.state.remove({ id: 2, title: '历史录音' })
+  assert.equal(deleteCalls, 0)
+  assert.deepEqual(history.nav, ['/pages/consent/index'])
+})

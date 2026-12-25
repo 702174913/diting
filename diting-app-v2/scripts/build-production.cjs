@@ -1,5 +1,6 @@
 const { readFileSync, writeFileSync } = require('node:fs')
 const { spawnSync } = require('node:child_process')
+const net = require('node:net')
 const path = require('node:path')
 const process = require('node:process')
 const { loadEnv } = require('vite')
@@ -19,9 +20,11 @@ try {
 catch {
   throw new Error('生产构建必须设置完整的 VITE_BASE_URL（https://真实业务域名）')
 }
-if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
-  || !url.hostname || /(?:^|\.)example\.(?:com|org|net)$|localhost|127\.0\.0\.1/i.test(url.hostname)) {
-  throw new Error('生产接口地址必须是 HTTP(S) 真实业务域名，不能使用示例、本地地址或带凭据的 URL')
+const hostname = url.hostname.replace(/^\[|\]$/g, '')
+if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash
+  || !hostname || net.isIP(hostname) !== 0
+  || /(?:^|\.)example\.(?:com|org|net)$|(?:^|\.)invalid$|localhost/i.test(hostname)) {
+  throw new Error('生产接口地址必须是 HTTPS 真实业务域名，不能使用 HTTP、裸 IP、示例/.invalid/本地域名或带凭据的 URL')
 }
 if (platform === 'mp-weixin' && url.pathname !== '/') {
   throw new Error('小程序接口基础地址仅允许源站，不要带路径')
@@ -47,11 +50,33 @@ if (process.argv.includes('--validate-only')) {
   process.stdout.write('生产构建配置格式校验通过（未联系域名，也未编译或验收小程序）\n')
   process.exit(0)
 }
-const envForBuild = { ...process.env, VITE_BASE_URL: base }
+const envForBuild = {
+  ...process.env,
+  VITE_BASE_URL: base,
+  ...(wechatAppId ? { VITE_WECHAT_APPID: wechatAppId } : {}),
+}
+let manifestDirty = false
+function restoreManifest() {
+  if (!manifestDirty)
+    return
+  manifestDirty = false
+  writeFileSync(manifestPath, original)
+}
+const onSigint = () => {
+  restoreManifest()
+  process.exit(130)
+}
+const onSigterm = () => {
+  restoreManifest()
+  process.exit(143)
+}
 if (platform === 'mp-weixin') {
   manifest.appid = uniAppId
   manifest['mp-weixin'].appid = wechatAppId
-  // 构建工具只从 manifest.json 读取微信 appid；构建结束即恢复源文件。
+  // 构建工具只从 manifest.json 读取微信 appid；构建结束或收到中断信号即恢复源文件。
+  manifestDirty = true
+  process.on('SIGINT', onSigint)
+  process.on('SIGTERM', onSigterm)
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 })
 }
 try {
@@ -64,6 +89,7 @@ try {
   process.exitCode = result.status ?? 1
 }
 finally {
-  if (platform === 'mp-weixin')
-    writeFileSync(manifestPath, original)
+  process.off('SIGINT', onSigint)
+  process.off('SIGTERM', onSigterm)
+  restoreManifest()
 }

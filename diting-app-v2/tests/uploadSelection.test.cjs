@@ -50,7 +50,7 @@ test('录音与图片可以一起交：组件给两个入口，父页合并两�
   assert.doesNotMatch(page, /@change-mode|switchMode/)
   // 两条选择路径都合并两类：录音只替换录音，图片只合并图片
   assert.match(page, /pendingFiles\.value = composePending\(file, imageSelected\.value\)/)
-  assert.match(page, /pendingFiles\.value = composePending\(audioSelected\.value, merged\)/)
+  assert.match(page, /pendingFiles\.value = composePending\(audioSelected\.value, merged(?:\.slice\(0, MAX_IMAGES\))?\)/)
 })
 
 test('文件类型判断在选择逻辑与子组件间共用', () => {

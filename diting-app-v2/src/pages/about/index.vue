@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * Tab 4「安心」——把边界写在明处。
+ * Tab 4「我的」——把边界写在明处。
  * 这一屏不卖功能，只回答「你会不会拿我的东西去做别的」。
  * 不该做的事逐条列出，比任何承诺话术都更可信。
  * 同时承载积分与邀请（新后端 /api/client/points、/api/client/invite）。
@@ -16,22 +16,30 @@ import { useUserStore } from '@/stores/user'
 import { requireH5Login } from '@/utils/h5Auth'
 import { IS_H5 } from '@/utils/platform'
 import { getDeletionReceipt } from '@/utils/deletionReceipt'
-import { useShareContent } from '@/utils/share'
-import { checkin, fetchPoints } from '@/api/points'
+import { useShareContent, buildWechatUrlScheme } from '@/utils/share'
+import { sharePath } from '@/utils/referral'
+import { checkin, fetchPoints, reportExpirySubscription } from '@/api/points'
 import { fetchInvite } from '@/api/invite'
 import type { InviteSummary, PointsSummary, UserInfo } from '@/types/api'
-import { ApiError, BASE_URL } from '@/api/request'
+import { ApiError } from '@/api/request'
+import shareCard from '@/static/share-card.png'
 
 const userStore = useUserStore()
 const points = ref<PointsSummary | null>(null)
 const invite = ref<InviteSummary | null>(null)
 const checkingIn = ref(false)
 const loggingIn = ref(false)
+const subscribing = ref(false)
+const phoneAuthBanner = ref(false)
+const hasDeletionReceipt = ref(Boolean(getDeletionReceipt()))
+const expirySubscribedOverride = ref<boolean | null>(null)
+let lastPointsToken = ''
 const txVisible = ref(false)
 const accountSheetVisible = ref(false)
 const accountSheetMode = ref<'profile' | 'password'>('profile')
 const inviteesOpen = ref(false)
 const sheetOpen = computed(() => txVisible.value || accountSheetVisible.value)
+const isExpirySubscribed = computed(() => expirySubscribedOverride.value ?? Boolean(userStore.userInfo?.expirySubscribeEnabled))
 
 const accountInitial = computed(() => {
   const info = userStore.userInfo
@@ -77,7 +85,12 @@ function formatExpiryDate(iso: string | null | undefined): string {
 }
 
 // #ifdef MP-WEIXIN
-onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
+onShareAppMessage(useShareContent(
+  '/pages/home/index',
+  '邀请您体验并注册使用“递听”催收录音质检服务',
+  shareCard,
+  () => invite.value?.inviteCode || '',
+))
 // #endif
 
 /** 一句话里需要加重语气的一段。小程序不支持 v-html，改用嵌套 text 分段渲染 */
@@ -88,31 +101,19 @@ interface Segment {
 
 const notDoing: Segment[][] = [
   [{ text: '不教拖延、不教失联，' }, { text: '不教怎么不还钱', bold: true }],
-  [{ text: '不承诺结果，不说包受理、不停催' }],
   [{ text: '不代理投诉，不代写材料' }],
   [{ text: '不评价你的债务本身' }],
   [{ text: '不攻击任何机构和个人' }],
 ]
 
-const privacy: Segment[][] = [
-  [{ text: '上传前' }, { text: '征求同意', bold: true }, { text: '，随时撤回' }],
-  [{ text: '全链路加密', bold: true }],
-  [{ text: '一键撤回，' }, { text: '清理状态可查', bold: true }],
-  [{ text: '数据用途' }, { text: '以隐私协议为准', bold: true }],
-]
-
 const faqs = [
-  {
-    q: '录音会保存多久？',
-    a: '原始录音从上传起保留 30 天，到期后停止签发下载；文字记录与判读结果的保留时长按平台策略执行。发起删除后撤销账号访问，已签发的短期链接可能到期前仍有效；清理完成以作业状态为准。已下载到你设备上的副本无法回收。',
-  },
   {
     q: '判读结果是怎么来的？',
     a: '按平台已启用的规则逐句对照：命中就给证据与原文位置，需要回应的窗口内没回应就算缺失。没有说话人角色时，涉及角色的规则不会下结论。这不是法律意见，也不代表处理结果。',
   },
   {
-    q: '这段录音能当成证据用吗？',
-    a: '我们不对效力下判断。能做的是：把通话完整写出来，把有问题的句子逐条标注、附上依据，整理成你可以连同原始录音一起提交的东西。认不认，由受理方决定。',
+    q: '这份分析报告能当成证据用吗？',
+    a: '本技术分析报告仅为与规则比对的技术结果，不构成法律意见、不具有证据效力，不得作为投诉、举报或诉讼的证据材料向监管机构、人民法院等提交使用，仅供您本人了解本次通话情况参考。',
   },
   {
     q: '方言和很吵的地方能听清吗？',
@@ -126,14 +127,6 @@ const faqs = [
     q: '怎么收费？',
     a: '按积分计费：录音按分钟、图片按张，提交前会算清本次要扣多少。签到、注册奖励、邀请好友都能攒积分；任务失败会自动退回已扣积分，PDF 报告首次下载单独计费。',
   },
-  {
-    q: '别人会知道我用过吗？',
-    a: '上传前会征求同意。处理完可发起删除；账号访问先撤销，原件在短期链接过期后再次清理。已经下载的副本无法由平台回收。',
-  },
-  {
-    q: '这份记录一定能派上用场吗？',
-    a: '不能给承诺。建议连同原始录音一起提交，并且不要剪辑录音。',
-  },
 ]
 
 const openIndex = ref<number>(-1)
@@ -142,27 +135,49 @@ function toggle(index: number) {
   openIndex.value = openIndex.value === index ? -1 : index
 }
 
-function openPrivacy() {
-  uni.navigateTo({ url: '/pages/privacy/index' })
-}
-
 /** 重看三步介绍：引导只在首次自动弹，之后从这里手动进入 */
 function openGuide() {
   uni.navigateTo({ url: '/pages/welcome/index' })
 }
 
+function openConsent() {
+  uni.navigateTo({ url: '/pages/consent/index' })
+}
+
+function openDeletionProgress() {
+  uni.navigateTo({ url: '/pages/privacy/index' })
+}
+
+function openPhoneAuth() {
+  if (typeof userStore.routeToPhoneAuth === 'function') {
+    userStore.routeToPhoneAuth({ force: true })
+  }
+  else {
+    uni.navigateTo({ url: '/pages/phone-auth/index' })
+  }
+}
+
 /** 每日签到：重复签到由后端 409 拒绝，前端按「已签到」处理 */
 async function doCheckin() {
   const token = userStore.token
-  if (!token || checkingIn.value || points.value?.checkedInToday) {
+  if (!token || checkingIn.value || !points.value || points.value.checkedInToday) {
     return
   }
   checkingIn.value = true
   try {
+    const previousStreakClaimed = Boolean(points.value?.streakRewardClaimed)
     const summary = await checkin(token)
     if (token === userStore.token) {
       points.value = summary
-      uni.showToast({ title: `签到成功，+${summary.checkinReward} 积分`, icon: 'none' })
+      const streakExtra = summary.streakRewardClaimed && !previousStreakClaimed
+        ? Math.max(0, summary.nextStreakReward ?? 0)
+        : 0
+      uni.showToast({
+        title: streakExtra > 0
+          ? `签到成功，+${summary.checkinReward} 积分，连续签到额外 +${streakExtra} 积分`
+          : `签到成功，+${summary.checkinReward} 积分`,
+        icon: 'none',
+      })
     }
   }
   catch (error) {
@@ -209,17 +224,99 @@ function copyInviteCode() {
 }
 
 function copyInviteLink() {
-  const path = invite.value?.invitePath
-  if (!path) {
+  const code = invite.value?.inviteCode || userStore.userInfo?.inviteCode || ''
+  let data = ''
+  if (IS_H5) {
+    const h5Path = [invite.value?.h5InvitePath, invite.value?.invitePath]
+      .find(item => typeof item === 'string' && item.trim())
+      ?.trim()
+    if (h5Path) {
+      if (/^https?:\/\//i.test(h5Path)) {
+        data = h5Path
+      }
+      else {
+        const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
+        data = origin ? `${origin}${h5Path.startsWith('/') ? '' : '/'}${h5Path}` : h5Path
+      }
+    }
+    else if (code) {
+      const path = sharePath('/pages/home/index', code)
+      const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
+      data = origin ? `${origin}${path}` : path
+    }
+  }
+  else {
+    const miniPath = [invite.value?.miniProgramPath, invite.value?.invitePath]
+      .find(item => typeof item === 'string' && item.startsWith('/pages/'))
+    const target = miniPath || (code ? sharePath('/pages/home/index', code) : '')
+    if (!target) {
+      uni.showToast({ title: '邀请链接暂不可用，请稍后重试', icon: 'none' })
+      return
+    }
+    data = buildWechatUrlScheme(target)
+  }
+  if (!data) {
+    uni.showToast({ title: '邀请链接暂不可用，请稍后重试', icon: 'none' })
     return
   }
-  const fullUrl = /^https?:\/\//i.test(path)
-    ? path
-    : `${BASE_URL.replace(/\/$/, '')}${path.startsWith('/') ? '' : '/'}${path}`
   uni.setClipboardData({
-    data: fullUrl,
+    data,
     success: () => uni.showToast({ title: '邀请链接已复制', icon: 'none' }),
     fail: () => uni.showToast({ title: '复制失败，请稍后重试', icon: 'none' }),
+  })
+}
+
+/** 请求微信订阅消息授权并上报后端，用于积分到期前 30/7/1 天提醒 */
+function subscribeExpiry() {
+  const token = userStore.token
+  const templateId = points.value?.expirySubscribeTemplateId
+  if (!token || subscribing.value) {
+    return
+  }
+  if (!templateId) {
+    uni.showToast({ title: '暂未配置到期提醒', icon: 'none' })
+    return
+  }
+  const requestSubscribe = (uni as unknown as {
+    requestSubscribeMessage?: (options: {
+      tmplIds: string[]
+      success?: (res: Record<string, string>) => void
+      fail?: (error: unknown) => void
+    }) => void
+  }).requestSubscribeMessage
+  if (typeof requestSubscribe !== 'function') {
+    uni.showToast({ title: '当前环境不支持订阅消息', icon: 'none' })
+    return
+  }
+  subscribing.value = true
+  requestSubscribe({
+    tmplIds: [templateId],
+    success: (res) => {
+      const accepted = res?.[templateId] === 'accept'
+      void reportExpirySubscription(accepted, token)
+        .then(() => {
+          if (token === userStore.token) {
+            expirySubscribedOverride.value = accepted
+            if (userStore.userInfo) {
+              userStore.setLogin(token, { ...userStore.userInfo, expirySubscribeEnabled: accepted })
+            }
+            else if (typeof userStore.loadUserInfo === 'function') {
+              void userStore.loadUserInfo().catch(() => {})
+            }
+          }
+          uni.showToast({ title: accepted ? '已开启积分到期提醒' : '未同意接收提醒', icon: 'none' })
+        })
+        .catch((error) => {
+          uni.showToast({ title: messageOf(error), icon: 'none' })
+        })
+        .finally(() => {
+          subscribing.value = false
+        })
+    },
+    fail: () => {
+      subscribing.value = false
+      uni.showToast({ title: '订阅提醒失败，请重试', icon: 'none' })
+    },
   })
 }
 
@@ -251,6 +348,10 @@ async function openLogin() {
       uni.showToast({ title: '微信登录失败，请稍后重试', icon: 'none' })
       return
     }
+    if (userStore.needsPhoneAuth) {
+      openPhoneAuth()
+      return
+    }
     void loadPoints().catch(() => {})
   }
   catch (error) {
@@ -266,21 +367,53 @@ function handlePasswordChanged() {
   userStore.clear()
   points.value = null
   invite.value = null
+  expirySubscribedOverride.value = null
   uni.showToast({ title: '密码已修改，请重新登录', icon: 'none' })
   openLogin()
 }
 
 onShow(() => {
-  // 已注销的用户仍可从安心页进入清理状态，不应被 H5 登录门禁拦回登录页。
-  if (!userStore.token && getDeletionReceipt()) {
+  hasDeletionReceipt.value = Boolean(getDeletionReceipt())
+  if (lastPointsToken !== userStore.token) {
+    expirySubscribedOverride.value = null
+    lastPointsToken = userStore.token
+  }
+  // 已注销的用户仍可从本页进入清理进度，不应被 H5 登录门禁拦回登录页。
+  if (!userStore.token && hasDeletionReceipt.value) {
+    phoneAuthBanner.value = false
+    points.value = null
+    invite.value = null
     return
   }
-  if (requireH5Login(userStore.token, 'about')) {
-    if (userStore.token && !userStore.userInfo) {
-      void userStore.loadUserInfo().catch(() => {})
-    }
-    void loadPoints().catch(() => {})
+  if (!requireH5Login(userStore.token, 'about')) {
+    phoneAuthBanner.value = false
+    points.value = null
+    invite.value = null
+    return
   }
+  if (userStore.shouldAutoPromptPhoneAuth) {
+    phoneAuthBanner.value = true
+    points.value = null
+    invite.value = null
+    if (typeof userStore.routeToPhoneAuth === 'function') {
+      userStore.routeToPhoneAuth()
+    }
+    else {
+      uni.navigateTo({ url: '/pages/phone-auth/index' })
+    }
+    return
+  }
+  if (userStore.needsPhoneAuth) {
+    phoneAuthBanner.value = true
+    points.value = null
+    invite.value = null
+    return
+  }
+  phoneAuthBanner.value = false
+  if (userStore.token && !userStore.userInfo) {
+    void userStore.loadUserInfo().catch(() => {})
+  }
+  void loadPoints().catch(() => {})
 })
 </script>
 
@@ -291,9 +424,13 @@ onShow(() => {
 
     <view class="greet">
       <view class="greet-l">
-        <text class="greet-hi">我的与安心</text>
-        <text class="greet-who">账号、积分与边界</text>
+        <text class="greet-who">我的</text>
       </view>
+    </view>
+
+    <view v-if="phoneAuthBanner" class="phone-banner" role="button" tabindex="0" @click="openPhoneAuth">
+      <text class="phone-banner-t">授权手机号后可使用积分与邀请功能</text>
+      <text class="phone-banner-go">去授权</text>
     </view>
 
     <!-- 顶部：账号信息 -->
@@ -348,12 +485,18 @@ onShow(() => {
         <view class="points-left">
           <text class="points-kicker">可用积分</text>
           <view class="points-num-row">
-            <text class="points-num">{{ points?.balance ?? 0 }}</text>
+            <text class="points-num">{{ points ? points.balance : '—' }}</text>
             <text class="points-unit">分</text>
           </view>
         </view>
         <view
-          v-if="points && points.checkedInToday"
+          v-if="!points"
+          class="checkin-pill checkin-wait"
+        >
+          <text class="checkin-wait-t">加载中…</text>
+        </view>
+        <view
+          v-else-if="points.checkedInToday"
           class="checkin-pill checkin-done"
         >
           <text class="checkin-done-t">✓ 今日已签到</text>
@@ -365,11 +508,14 @@ onShow(() => {
           tabindex="0"
           @click="doCheckin"
         >
-          <text class="checkin-go-t">{{ checkingIn ? '签到中…' : `签到 +${points?.checkinReward ?? 5} 分` }}</text>
+          <text class="checkin-go-t">{{ checkingIn ? '签到中…' : `签到 +${points.checkinReward} 分` }}</text>
         </view>
       </view>
 
-      <view v-if="points && (points.expiringSoonPoints > 0 || points.nextExpiryAt)" class="points-tags">
+      <view v-if="points && (points.streakDays || points.expiringSoonPoints > 0 || points.nextExpiryAt)" class="points-tags">
+        <text v-if="points.streakDays" class="tag-pill tag-soft">
+          已连续签到 {{ points.streakDays }} 天
+        </text>
         <text v-if="points.expiringSoonPoints > 0" class="tag-pill tag-warn">
           7 天内到期 {{ points.expiringSoonPoints }} 分
         </text>
@@ -377,6 +523,20 @@ onShow(() => {
           最近到期 {{ formatExpiryDate(points.nextExpiryAt) }}
         </text>
       </view>
+
+      <!-- #ifdef MP-WEIXIN -->
+      <view
+        v-if="points && points.expirySubscribeTemplateId"
+        class="expiry-sub"
+        role="button"
+        tabindex="0"
+        @click="subscribeExpiry"
+      >
+        <text class="expiry-sub-t">
+          {{ subscribing ? '处理中…' : (isExpirySubscribed ? '✓ 已开启积分到期提醒' : '开启积分到期提醒') }}
+        </text>
+      </view>
+      <!-- #endif -->
 
       <view class="points-foot">
         <text class="points-rule">质检与首次下载 PDF 扣积分，失败自动退回</text>
@@ -399,11 +559,18 @@ onShow(() => {
           <text class="invite-code-val">{{ invite.inviteCode }}</text>
         </view>
         <view class="invite-code-btns">
+          <!-- #ifdef MP-WEIXIN -->
+          <button class="mini-btn mini-btn-main share-btn" open-type="share">
+            转发给好友
+          </button>
+          <!-- #endif -->
+          <!-- #ifdef H5 -->
           <view class="mini-btn mini-btn-main" role="button" tabindex="0" @click="copyInviteCode">
-            <text class="mini-btn-main-t">复制码</text>
+            <text class="mini-btn-main-t">复制邀请码</text>
           </view>
+          <!-- #endif -->
           <view
-            v-if="invite.invitePath"
+            v-if="invite.miniProgramPath || invite.h5InvitePath || invite.invitePath"
             class="mini-btn mini-btn-soft"
             role="button"
             tabindex="0"
@@ -429,6 +596,10 @@ onShow(() => {
         </view>
       </view>
 
+      <text v-if="invite && invite.monthlyPointLimit !== undefined" class="invite-period">
+        今日奖励 {{ invite.todayRewardPoints ?? 0 }}/{{ invite.dailyPointLimit ?? 0 }} 分 · 本月奖励 {{ invite.monthlyRewardPoints ?? 0 }}/{{ invite.monthlyPointLimit }} 分 · 有效好友 {{ invite.monthlyValidCount ?? 0 }}/{{ invite.monthlyValidCountLimit ?? 0 }} 人
+      </text>
+
       <view
         v-if="invite && invite.invitees && invite.invitees.length > 0"
         class="invitees-toggle"
@@ -451,14 +622,26 @@ onShow(() => {
 
     <view class="care">
       <text class="care-p">欠的钱要还<text class="care-br" /><text>说的话也要算数</text></text>
-      <text class="care-fine">这是谛听的态度，也是它一千年前就定下的规矩。</text>
+      <text class="care-fine">这是递听的态度，也是它一千年前就定下的规矩。</text>
     </view>
 
     <view class="list">
       <text class="list-t">怎么用</text>
-      <view class="li li-last li-link" role="button" tabindex="0" @click="openGuide">
+      <view class="li li-link" :class="{ 'li-last': !hasDeletionReceipt }" role="button" tabindex="0" @click="openGuide">
         <text class="li-k">→</text>
         <text class="li-t">再看一遍三步介绍</text>
+      </view>
+      <view v-if="hasDeletionReceipt" class="li li-last li-link" role="button" tabindex="0" @click="openDeletionProgress">
+        <text class="li-k">→</text>
+        <text class="li-t">查看数据清理进度</text>
+      </view>
+    </view>
+
+    <view class="list">
+      <text class="list-t">条款与说明</text>
+      <view class="li li-last li-link" role="button" tabindex="0" @click="openConsent">
+        <text class="li-k">→</text>
+        <text class="li-t">服务与隐私条款</text>
       </view>
     </view>
 
@@ -472,18 +655,6 @@ onShow(() => {
       >
         <text class="li-k no">✕</text>
         <text class="li-t"><text v-for="(seg, i) in segments" :key="i" :class="{ 'li-b': seg.bold }">{{ seg.text }}</text></text>
-      </view>
-    </view>
-
-    <view class="list">
-      <text class="list-t">数据与隐私</text>
-      <view v-for="(segments, index) in privacy" :key="index" class="li">
-        <text class="li-k">✓</text>
-        <text class="li-t"><text v-for="(seg, i) in segments" :key="i" :class="{ 'li-b': seg.bold }">{{ seg.text }}</text></text>
-      </view>
-      <view class="li li-last li-link" @click="openPrivacy">
-        <text class="li-k">→</text>
-        <text class="li-t">查看数据删除与清理状态</text>
       </view>
     </view>
 
@@ -509,13 +680,13 @@ onShow(() => {
       <view class="li li-last">
         <text class="li-k">·</text>
         <text class="li-t">
-          谛听，读 <text class="li-b">dì tīng</text>，就是「侧耳细听」。《西游记》里它是地藏座下的神兽，<text class="li-b">伏地一听，辨万物真假</text>。两个孙悟空没人分得清的时候，是它听出来的。
+          递听，读 <text class="li-b">dì tīng</text>，取「侧耳细听、递传真声」之意，寓意把通话里的每一句原话<text class="li-b">认真听清、如实记录</text>。
         </text>
       </view>
     </view>
 
     <text class="note">
-      <text class="note-line">谛听 · 催收录音质检</text>
+      <text class="note-line">递听 · 催收录音质检</text>
       <text class="note-line">一听辨是非</text>
     </text>
 
@@ -546,6 +717,31 @@ onShow(() => {
 
 .care-br {
   display: block;
+}
+
+.phone-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 20px 14px;
+  padding: 11px 14px;
+  background: var(--warm-soft);
+  border: 1px solid var(--warm-line);
+  border-radius: var(--r-md);
+}
+
+.phone-banner-t {
+  flex: 1;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #b05526;
+}
+
+.phone-banner-go {
+  flex: none;
+  font-size: 12.5px;
+  color: #b05526;
 }
 
 .top-card {
@@ -728,6 +924,16 @@ onShow(() => {
   color: #4c6b57;
 }
 
+.checkin-wait {
+  background: #f6f2ed;
+  border: 1px solid var(--line);
+}
+
+.checkin-wait-t {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
 .points-tags {
   display: flex;
   flex-wrap: wrap;
@@ -751,6 +957,20 @@ onShow(() => {
   background: #fdfbf8;
   border: 1px solid var(--line);
   color: var(--ink-2);
+}
+
+.expiry-sub {
+  margin: 10px 18px 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--sage-soft);
+  border: 1px solid #d5e5d9;
+}
+
+.expiry-sub-t {
+  font-size: 12px;
+  font-weight: 500;
+  color: #4c6b57;
 }
 
 .points-foot {
@@ -840,13 +1060,30 @@ onShow(() => {
 
 .invite-code-btns {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .mini-btn {
   padding: 6px 10px;
   border-radius: 8px;
+}
+
+.share-btn {
+  margin: 0;
+  border: none;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: #ffffff;
+}
+
+.share-btn::after {
+  border: none;
 }
 
 .mini-btn-main {
@@ -868,6 +1105,14 @@ onShow(() => {
   font-size: 12px;
   font-weight: 500;
   color: #b05526;
+}
+
+.invite-period {
+  display: block;
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-3);
 }
 
 .stat-grid {

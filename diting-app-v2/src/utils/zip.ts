@@ -89,6 +89,16 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return merged
 }
 
+/** 清理 ZIP 条目名：防路径穿越（../、前导 /、反斜杠与控制字符） */
+function sanitizeZipEntryName(rawName: string): string {
+  const parts = (rawName || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(part => part && part !== '.' && part !== '..')
+  const cleaned = parts.join('_').replace(/[\x00-\x1F\x7F]/g, '').trim()
+  return cleaned || 'file'
+}
+
 /**
  * 生成 ZIP（仅 store，不压缩）：音频/图片本身已是压缩格式，再 deflate 收益很低。
  * 文件名按 UTF-8 写入并置 general purpose bit 11，保证小程序端中文名可解压。
@@ -102,7 +112,7 @@ export function createZip(entries: ZipEntry[]): Uint8Array {
   let offset = 0
   let count = 0
   for (const entry of entries) {
-    const name = utf8Encode(entry.name)
+    const name = utf8Encode(sanitizeZipEntryName(entry.name))
     const data = entry.data
     const crc = crc32(data)
     const local = concat([

@@ -12,6 +12,8 @@ const props = defineProps<{
 }>()
 const flaggedCount = computed(() => props.report.flaggedCount)
 const sentenceCount = computed(() => props.report.sentenceCount ?? props.report.sentences.length)
+const durationText = computed(() => (props.report.durationSec && props.report.durationSec > 0 ? formatDuration(props.report.durationSec) : ''))
+const riskLabel = computed(() => (props.report.threshold !== null && props.report.threshold !== undefined ? `风险分（阈值 ${props.report.threshold}）` : '风险分'))
 </script>
 
 <template>
@@ -22,7 +24,7 @@ const sentenceCount = computed(() => props.report.sentenceCount ?? props.report.
       </view>
       <view class="rep-head">
         <text class="rep-num">{{ headline }}</text>
-        <text class="rep-sub">编号 {{ report.reportNo }} · {{ formatDuration(report.durationSec ?? 0) }}</text>
+        <text class="rep-sub">编号 {{ report.reportNo }}{{ durationText ? ` · ${durationText}` : '' }}</text>
       </view>
     </view>
     <view class="rep-stats">
@@ -36,7 +38,7 @@ const sentenceCount = computed(() => props.report.sentenceCount ?? props.report.
       </view>
       <view v-if="report.riskScore !== null" class="rs">
         <text class="rs-b">{{ report.riskScore }}</text>
-        <text class="rs-s">风险分（阈值 {{ report.threshold }}）</text>
+        <text class="rs-s">{{ riskLabel }}</text>
       </view>
       <view v-if="report.violationCount > flaggedCount" class="rs">
         <text class="rs-b">{{ report.violationCount }}</text>

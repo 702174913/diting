@@ -18,7 +18,7 @@ import { useShareContent } from '@/utils/share'
 const userStore = useUserStore()
 
 // #ifdef MP-WEIXIN
-onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
+onShareAppMessage(useShareContent('/pages/home/index', '递听 · 那段通话，有人替你再听一遍'))
 // #endif
 const deletionSupported = DELETION_SUPPORTED !== false
 const deleting = ref(false)

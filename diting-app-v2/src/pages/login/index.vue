@@ -15,12 +15,9 @@ const tabs: Record<ReturnTab, string> = {
 const returnTab = ref<ReturnTab>('home')
 const resumePath = ref('')
 const skippable = ref(false)
-// #ifndef H5
-skippable.value = true
-// #endif
 
 // #ifdef MP-WEIXIN
-onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
+onShareAppMessage(useShareContent('/pages/home/index', '递听 · 那段通话，有人替你再听一遍'))
 // #endif
 
 onLoad((query) => {
@@ -30,11 +27,20 @@ onLoad((query) => {
   }
   const resume = query?.resume
   // 只能回到本应用明确列出的页面，不能让 URL 参数决定任意跳转。
-  if (typeof resume === 'string' && (
-    resume === '/pages/privacy/index'
-    || /^\/pages\/(?:progress\/index|report\/detail)\?id=[1-9]\d*$/.test(resume)
-  )) {
-    resumePath.value = resume
+  if (typeof resume === 'string') {
+    let decoded = ''
+    try {
+      decoded = decodeURIComponent(resume)
+    }
+    catch {
+      decoded = ''
+    }
+    if (
+      decoded === '/pages/privacy/index'
+      || /^\/pages\/(?:progress\/index|report\/detail)\?id=[1-9]\d*$/.test(decoded)
+    ) {
+      resumePath.value = decoded
+    }
   }
 })
 

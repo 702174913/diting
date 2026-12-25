@@ -11,6 +11,7 @@ import { formatDateTime, formatDuration } from '@/utils/format'
 import waveWarm from '@/static/icons/wave-warm.png'
 import clockInk from '@/static/icons/clock-ink.png'
 import checkSage from '@/static/icons/check-sage.png'
+import trashInk from '@/static/icons/trash-ink.png'
 
 const props = defineProps<{ record: TaskItem }>()
 // longpress 必须显式声明并 emit：否则父页面的 @longpress 收不到事件，单条删除入口形同虚设
@@ -57,7 +58,9 @@ function pressLong() {
         {{ pillText }}
       </text>
     </view>
-    <text class="dots3">···</text>
+    <view class="rec-del" role="button" tabindex="0" aria-label="删除记录" @click.stop="pressLong">
+      <image class="rec-del-img" :src="trashInk" mode="widthFix" />
+    </view>
   </view>
 </template>
 
@@ -65,5 +68,22 @@ function pressLong() {
 .rec-ic-img {
   width: 21px;
   height: 21px;
+}
+
+.rec-del {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: -6px -10px -6px 0;
+  border-radius: 50%;
+}
+
+.rec-del-img {
+  width: 18px;
+  height: 18px;
+  opacity: 0.72;
 }
 </style>

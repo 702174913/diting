@@ -62,7 +62,10 @@ export function decodeJwtUserId(token: string): number | null {
     const claims = JSON.parse(json) as { user_id?: unknown, userId?: unknown, uid?: unknown, payload?: unknown }
     // 听悟后端把用户 id 放在自定义 claim `payload` 里（字符串形式，如 "6"）。
     const raw = claims.user_id ?? claims.userId ?? claims.uid ?? claims.payload
-    const id = typeof raw === 'string' ? Number(raw) : raw
+    if (typeof raw === 'string' && !raw.trim()) {
+      return null
+    }
+    const id = typeof raw === 'string' ? Number(raw.trim()) : raw
     return typeof id === 'number' && Number.isSafeInteger(id) ? id : null
   }
   catch {

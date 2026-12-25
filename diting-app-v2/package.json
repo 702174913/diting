@@ -2,7 +2,10 @@
   "name": "diting-app-v2",
   "version": "0.1.0",
   "private": true,
-  "description": "谛听 · 催收通话录音质检（听悟后端对接版）",
+  "description": "递听 · 催收通话录音质检（听悟后端对接版）",
+  "engines": {
+    "node": ">=18.18.0"
+  },
   "scripts": {
     "test": "node --test tests/*.test.cjs",
     "dev:custom": "uni -p",

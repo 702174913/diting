@@ -46,6 +46,7 @@ function loadUserStore(options = {}) {
   const calls = {
     loginByWechat: [],
     navigate: [],
+    navigateOptions: [],
     setToken: [],
     clearedToken: 0,
     clearedInvite: 0,
@@ -54,13 +55,20 @@ function loadUserStore(options = {}) {
   let token = options.token ?? ''
   let inviteCode = options.inviteCode ?? null
   let unauthorizedHandler = null
+  let phoneAuthRequiredHandler = null
 
   const auth = {
-    fetchUserInfo: async () => {
+    fetchUserInfo: async (reqToken) => {
+      if (options.fetchUserInfo) {
+        return options.fetchUserInfo(reqToken)
+      }
       throw new Error('not used in this test')
     },
-    loginByWechat: async (code, invite) => {
-      calls.loginByWechat.push([code, invite])
+    loginByWechat: async (code, invite, phoneCode) => {
+      calls.loginByWechat.push([code, invite, phoneCode])
+      if (options.loginByWechat) {
+        return options.loginByWechat(code, invite, phoneCode)
+      }
       if (options.loginError && (!options.loginErrorWhen || options.loginErrorWhen(code, invite))) {
         throw options.loginError
       }
@@ -69,6 +77,12 @@ function loadUserStore(options = {}) {
         userInfo: { id: 7, username: 'wx_user', nickname: '微信用户' },
         isNewUser: false,
       }
+    },
+    bindWechatPhone: async (code, reqToken) => {
+      if (options.bindWechatPhone) {
+        return options.bindWechatPhone(code, reqToken)
+      }
+      return { id: 7, username: 'wx_user', nickname: '微信用户', phone: '13800138000', needPhoneAuth: false }
     },
   }
   const referral = {
@@ -90,7 +104,13 @@ function loadUserStore(options = {}) {
         opts.success?.({ code: options.code ?? 'wx-code-001' })
       }
     },
-    navigateTo: opts => calls.navigate.push(opts.url),
+    navigateTo: (opts) => {
+      calls.navigate.push(opts.url)
+      calls.navigateOptions.push(opts)
+      if (options.autoCompleteNavigate !== false) {
+        opts.complete?.()
+      }
+    },
     getStorageSync: () => '',
     setStorageSync() {},
     removeStorageSync() {},
@@ -103,6 +123,9 @@ function loadUserStore(options = {}) {
       ApiError: FakeApiError,
       onUnauthorized: (handler) => {
         unauthorizedHandler = handler
+      },
+      onPhoneAuthRequired: (handler) => {
+        phoneAuthRequiredHandler = handler
       },
     },
     '@/utils/authToken': {
@@ -118,6 +141,7 @@ function loadUserStore(options = {}) {
     },
     '@/utils/h5Auth': { redirectAfterUnauthorized() {} },
     '@/utils/jwt': loadTs('utils/jwt.ts'),
+    '@/utils/platform': options.platform ?? { IS_H5: false },
     '@/utils/referral': referral,
   }
 
@@ -126,12 +150,16 @@ function loadUserStore(options = {}) {
   vm.runInNewContext(transpile(fs.readFileSync(filename, 'utf8'), filename), {
     exports,
     uni,
+    setTimeout,
+    clearTimeout,
+    getCurrentPages: () => options.pages ?? [],
     require: name => dependencies[name] ?? {},
   }, { filename })
   return {
     store: exports.useUserStore(),
     calls,
     triggerUnauthorized: () => unauthorizedHandler?.(),
+    triggerPhoneAuthRequired: () => phoneAuthRequiredHandler?.(),
     get token() { return token },
     get inviteCode() { return inviteCode },
   }
@@ -141,7 +169,7 @@ test('微信登录：wx.login 的 code 与分享归因一起提交，成功后�
   const h = loadUserStore({ code: '081xYz000abcde1', inviteCode: 'DW3PTC4V' })
   const result = await h.store.loginWithWechat()
   assert.equal(h.calls.loginProvider, 'weixin')
-  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.loginByWechat)), [['081xYz000abcde1', 'DW3PTC4V']])
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.loginByWechat)), [['081xYz000abcde1', 'DW3PTC4V', null]])
   assert.equal(result.token, 'wx-jwt')
   assert.equal(unref(h.store.token), 'wx-jwt')
   assert.equal(unref(h.store.userInfo).nickname, '微信用户')
@@ -153,7 +181,7 @@ test('微信登录：wx.login 的 code 与分享归因一起提交，成功后�
 test('微信登录：显式清空邀请码时不回退旧归因；直接调用失败时保留归因与登录态', async () => {
   const emptyInvite = loadUserStore({ inviteCode: 'DW3PTC4V' })
   await emptyInvite.store.loginWithWechat('')
-  assert.deepEqual(JSON.parse(JSON.stringify(emptyInvite.calls.loginByWechat)), [['wx-code-001', null]])
+  assert.deepEqual(JSON.parse(JSON.stringify(emptyInvite.calls.loginByWechat)), [['wx-code-001', null, null]])
 
   const invalidInvite = loadUserStore({
     inviteCode: 'BADCODE1',
@@ -206,7 +234,7 @@ test('ensureLogin：无登录态/过期 token 静默微信登录并带邀请码�
   })
   assert.equal(await expired.store.ensureLogin(), true)
   assert.equal(expired.calls.clearedToken, 1)
-  assert.deepEqual(JSON.parse(JSON.stringify(expired.calls.loginByWechat)), [['wx-code-refresh', 'DW3PTC4V']])
+  assert.deepEqual(JSON.parse(JSON.stringify(expired.calls.loginByWechat)), [['wx-code-refresh', 'DW3PTC4V', null]])
   assert.equal(unref(expired.store.token), 'wx-jwt')
 
   const fresh = loadUserStore({ code: 'wx-code-silent' })
@@ -230,7 +258,7 @@ test('ensureLogin：本地归因邀请码无效时自动清除并重试一次，
   assert.equal(await h.store.ensureLogin(), true)
   assert.deepEqual(
     JSON.parse(JSON.stringify(h.calls.loginByWechat)),
-    [['wx-code-retry', 'BADCODE1'], ['wx-code-retry', null]],
+    [['wx-code-retry', 'BADCODE1', null], ['wx-code-retry', null, null]],
   )
   assert.equal(h.calls.clearedInvite, 1)
   assert.equal(unref(h.store.token), 'wx-jwt')
@@ -307,4 +335,97 @@ test('安心页的修改密码入口只在 H5 展示且不提供退出登录入�
   assert.ok(before > 0 && after > before)
   assert.doesNotMatch(source.slice(before, after), /<!-- #ifndef H5 -->/)
   assert.doesNotMatch(source, /退出登录|confirmLogout/)
+})
+
+test('ensureLogin 单飞并发锁：两次并发调用只触发一次 loginByWechat', async () => {
+  let resolveLogin
+  const h = loadUserStore({
+    code: 'wx-single-flight',
+    loginByWechat: () => new Promise((resolve) => {
+      resolveLogin = () => resolve({
+        token: 'jwt-single',
+        userInfo: { id: 9, username: 'sf', nickname: '单飞' },
+        isNewUser: false,
+      })
+    }),
+  })
+  const p1 = h.store.ensureLogin()
+  const p2 = h.store.ensureLogin()
+  await Promise.resolve()
+  assert.equal(h.calls.loginByWechat.length, 1)
+  resolveLogin()
+  const [r1, r2] = await Promise.all([p1, p2])
+  assert.equal(r1, true)
+  assert.equal(r2, true)
+  assert.equal(unref(h.store.token), 'jwt-single')
+  assert.equal(h.calls.loginByWechat.length, 1)
+})
+
+test('loadUserInfo 与 bindPhone 的 token 快照校验及过期拦截', async () => {
+  let resolveInfo
+  const hInfo = loadUserStore({
+    token: makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+    fetchUserInfo: () => new Promise((resolve) => {
+      resolveInfo = () => resolve({ id: 1, username: 'stale', nickname: '旧用户' })
+    }),
+  })
+  const infoPromise = hInfo.store.loadUserInfo()
+  hInfo.store.clear()
+  resolveInfo()
+  await infoPromise
+  assert.equal(unref(hInfo.store.userInfo), null)
+
+  let resolveBind
+  const hBind = loadUserStore({
+    token: makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+    bindWechatPhone: () => new Promise((resolve) => {
+      resolveBind = () => resolve({ id: 2, username: 'stale-bind', phone: '13900139000', needPhoneAuth: false })
+    }),
+  })
+  const bindPromise = hBind.store.bindPhone('phone-code-1')
+  hBind.store.setLogin(makeJwt({ exp: Math.floor(Date.now() / 1000) + 7200 }), { id: 3, username: 'new-user', needPhoneAuth: true })
+  resolveBind()
+  await bindPromise
+  assert.equal(unref(hBind.store.userInfo).id, 3)
+
+  const hExpired = loadUserStore({ token: makeJwt({ exp: 1 }) })
+  await assert.rejects(
+    hExpired.store.bindPhone('phone-code-expired'),
+    error => error instanceof FakeApiError && error.code === 401,
+  )
+})
+
+test('routeToPhoneAuth：H5 跳过、并发去重、暂不授权抑制、force 强制唤醒、clear/绑定后重置', () => {
+  const h5 = loadUserStore({ platform: { IS_H5: true } })
+  h5.store.routeToPhoneAuth({ force: true })
+  assert.deepEqual(h5.calls.navigate, [])
+
+  const mp = loadUserStore({
+    token: 'tok-1',
+    autoCompleteNavigate: false,
+  })
+  mp.store.setLogin('tok-1', { id: 1, username: 'u1', needPhoneAuth: true })
+  assert.equal(unref(mp.store.shouldAutoPromptPhoneAuth), true)
+  mp.store.routeToPhoneAuth()
+  mp.store.routeToPhoneAuth()
+  assert.equal(mp.calls.navigate.length, 1)
+  mp.calls.navigateOptions[0].complete()
+
+  mp.store.dismissPhoneAuth()
+  assert.equal(unref(mp.store.shouldAutoPromptPhoneAuth), false)
+  mp.store.routeToPhoneAuth()
+  assert.equal(mp.calls.navigate.length, 1)
+
+  mp.store.routeToPhoneAuth({ force: true })
+  assert.equal(mp.calls.navigate.length, 2)
+  assert.equal(unref(mp.store.phoneAuthDismissed), false)
+  mp.calls.navigateOptions[1].complete()
+
+  mp.store.dismissPhoneAuth()
+  mp.store.setLogin('tok-1', { id: 1, username: 'u1', needPhoneAuth: false })
+  assert.equal(unref(mp.store.phoneAuthDismissed), false)
+
+  mp.store.dismissPhoneAuth()
+  mp.store.clear()
+  assert.equal(unref(mp.store.phoneAuthDismissed), false)
 })

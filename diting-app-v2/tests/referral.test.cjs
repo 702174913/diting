@@ -49,6 +49,36 @@ test('分享路径带上邀请码，没有邀请码时原样返回', () => {
   assert.equal(referral.sharePath('/pages/home/index', ''), '/pages/home/index')
 })
 
+test('邀请链接生成微信明文 URL Scheme，path 与 query 拆分并编码', () => {
+  const filename = path.join(SRC, 'utils/share.ts')
+  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText
+  const exports = {}
+  vm.runInNewContext(code, {
+    exports,
+    require: (id) => {
+      if (id === '@/stores/user') {
+        return { useUserStore: () => ({ token: '', userInfo: null }) }
+      }
+      return {}
+    },
+  }, { filename })
+
+  assert.equal(
+    exports.buildWechatUrlScheme('/pages/home/index?invite=DW3PTC4V'),
+    'weixin://dl/business/?appid=wxfa7745168137154b&path=pages/home/index&query=invite%3DDW3PTC4V&env_version=release',
+  )
+  assert.equal(
+    exports.buildWechatUrlScheme('pages/home/index?id=1&invite=DW3PTC4V', { envVersion: 'trial' }),
+    'weixin://dl/business/?appid=wxfa7745168137154b&path=pages/home/index&query=id%3D1%26invite%3DDW3PTC4V&env_version=trial',
+  )
+  assert.equal(
+    exports.buildWechatUrlScheme('/pages/home/index?invite=DW3PTC4V#section'),
+    'weixin://dl/business/?appid=wxfa7745168137154b&path=pages/home/index&query=invite%3DDW3PTC4V&env_version=release',
+  )
+})
+
 test('分享页在页面源码里直接注册 onShareAppMessage（小程序编译期按源码识别）', () => {
   const pages = [
     'pages/home/index.vue',
@@ -59,6 +89,7 @@ test('分享页在页面源码里直接注册 onShareAppMessage（小程序编�
     'pages/report/detail.vue',
     'pages/welcome/index.vue',
     'pages/login/index.vue',
+    'pages/phone-auth/index.vue',
     'pages/agreement/index.vue',
     'pages/privacy/index.vue',
   ]
@@ -89,7 +120,7 @@ test('已登录用户分享只带自己的邀请码，不回退为他人归因�
     },
   }, { filename })
 
-  const share = exports.useShareContent('/pages/home/index', '谛听')
+  const share = exports.useShareContent('/pages/home/index', '递听')
   assert.equal(share().path, '/pages/home/index')
 
   userState.userInfo = { inviteCode: 'MYCODE88' }

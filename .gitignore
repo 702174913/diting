@@ -42,3 +42,7 @@ dlog/
 uplog/
 host/
 logfile.txt
+continus_download_cache/
+
+# 本地测试录音样本
+cuishou-test-call.mp3

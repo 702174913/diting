@@ -12,6 +12,16 @@ node_modules
 dist
 *.local
 
+# 本地/生产环境变量与微信开发者工具运行时产物
+.env
+.env.*
+cert.pem
+dlog/
+uplog/
+host/
+logfile.txt
+continus_download_cache/
+
 # Editor directories and files
 .idea
 *.suo

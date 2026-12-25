@@ -141,8 +141,8 @@ export const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'bmp', 'gif', 'webp', 'ti
 /** 单张图片上限 10MB */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
-/** 一次最多几张图片（与后端 images 接口一致，最多 9 张） */
-export const MAX_IMAGES = 9
+/** 一次最多几张图片（与后端 images 接口一致，最多 10 张） */
+export const MAX_IMAGES = 10
 
 interface ChooseImageResult {
   tempFilePaths?: string[]
@@ -158,7 +158,7 @@ interface ChooseImageOptions {
 }
 
 /**
- * 选图片（最多 9 张）。
+ * 选图片（最多 10 张）。
  * H5 使用浏览器多选文件，小程序使用 chooseImage（平台压缩）。
  * HEIC 在客户端按扩展名预检，服务端仍会按文件头校验。
  */
@@ -203,14 +203,16 @@ export function chooseImages(max: number = MAX_IMAGES): Promise<ChosenFile[]> {
           return
         }
         const files: ChosenFile[] = []
-        for (const path of paths) {
+        for (let index = 0; index < paths.length; index++) {
+          const path = paths[index]
           const name = path.split('/').pop() || 'photo.jpg'
           const extension = name.split('.').pop()?.toLowerCase() ?? ''
           if (!IMAGE_EXTENSIONS.includes(extension)) {
             reject(new Error('图片仅支持 JPG / PNG / WEBP 等常见格式，请先转换'))
             return
           }
-          const size = (res.tempFiles ?? []).find(item => item.path === path)?.size ?? 0
+          const matched = (res.tempFiles ?? []).find(item => item.path === path)
+          const size = matched?.size ?? res.tempFiles?.[index]?.size ?? 0
           if (size > MAX_IMAGE_BYTES) {
             reject(new Error(`单张图片超过 ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)}MB，请先压缩`))
             return

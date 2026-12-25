@@ -131,6 +131,26 @@ test('质检积分估算：录音本地时长未知时按费率给出提示，�
   assert.equal(unknownZeroRate.insufficient, false)
 })
 
+test('质检积分估算：firstAudioFree 为 true 时录音时长费为 0，图片照常计费', () => {
+  const { estimateQcCost } = loadPointsCost()
+  const freeFirst = estimateQcCost([
+    { name: 'call.mp3', path: 'p1', size: 1000, durationMs: 180_000 },
+    { name: '1.png', path: 'p2', size: 500 },
+  ], { ...basePoints, firstAudioFree: true })
+  assert.equal(freeFirst.firstAudioFree, true)
+  assert.equal(freeFirst.audioMinutes, 3)
+  assert.equal(freeFirst.audioCost, 0)
+  assert.equal(freeFirst.imageCost, 2)
+  assert.equal(freeFirst.totalCost, 2)
+  assert.match(freeFirst.breakdown[0], /录音 3 分钟：0 积分/)
+
+  const paid = estimateQcCost([
+    { name: 'call.mp3', path: 'p1', size: 1000, durationMs: 180_000 },
+  ], { ...basePoints, firstAudioFree: false })
+  assert.equal(paid.audioCost, 6)
+  assert.equal(paid.totalCost, 6)
+})
+
 test('确认弹层根据积分估算展示消耗数量、免费态、未知时长与余额不足态', () => {
   const { estimateQcCost } = loadPointsCost()
 
@@ -147,8 +167,8 @@ test('确认弹层根据积分估算展示消耗数量、免费态、未知时�
     { name: 'call.mp3', path: 'p1', size: 500, durationMs: 60_000 },
   ], { ...basePoints, qcCostPerMinute: 0, qcMinCharge: 0 })
   const freeSheet = setupConsentSheet({ visible: true, filename: '录音 1 个', costEstimate: free })
-  assert.equal(freeSheet.state.costHeadline.value, '0 积分（本次免费）')
-  assert.equal(freeSheet.state.confirmLabel.value, '同意并免费上传')
+  assert.equal(freeSheet.state.costHeadline.value, '0 积分')
+  assert.equal(freeSheet.state.confirmLabel.value, '同意并上传')
 
   const poor = estimateQcCost([
     { name: '1.png', path: 'p1', size: 500 },
@@ -165,7 +185,7 @@ test('确认弹层根据积分估算展示消耗数量、免费态、未知时�
 test('上传页在打开确认弹层前预拉积分并透传估算结果给选择区组件', async () => {
   const pointsCost = loadPointsCost()
   const chooseStub = {
-    MAX_IMAGES: 9,
+    MAX_IMAGES: 10,
     isImage: file => /\.(?:png|jpe?g|webp)$/i.test(file.name),
     chooseAudioFile: async () => null,
     chooseImages: async () => [],

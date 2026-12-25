@@ -35,20 +35,20 @@ const shots: Record<'upload' | 'read' | 'export', Shot> = {
   upload: {
     src: stepUpload,
     no: '1',
-    ring: { x: 11.67, y: 43.05, w: 36.79, h: 6.4 },
+    ring: { x: 11.7, y: 48.5, w: 36.8, h: 6.5 },
     legend: '圈起来的就是入口：先点红色按钮选录音',
   },
   read: {
     src: stepRead,
     no: '2',
-    ring: { x: 5.13, y: 6.68, w: 89.74, h: 29.81 },
-    legend: '有问题的句子会标红，下面写着命中规则和依据',
+    ring: { x: 4.9, y: 15.2, w: 90, h: 21.2 },
+    legend: '问题会逐条列出，下面写着命中规则和依据',
   },
   export: {
     src: stepExport,
     no: '3',
-    ring: { x: 5.13, y: 69.92, w: 89.74, h: 6.4 },
-    legend: '要拿走就导出 PDF，要抹掉就删除这段',
+    ring: { x: 5.1, y: 65.8, w: 90, h: 6.6 },
+    legend: '要拿走就导出 PDF',
   },
 }
 

@@ -24,6 +24,9 @@ const TYPE_LABELS: Record<string, string> = {
   CHECKIN: '每日签到',
   INVITE: '邀请奖励',
   REGISTER: '注册奖励',
+  PHONE_REGISTER: '手机号授权注册奖励',
+  FIRST_QC: '首次完成质检奖励',
+  STREAK: '连续签到奖励',
   RECHARGE: '后台充值',
   SHARE: '历史分享',
   QC_CONSUME: '质检消费',
@@ -51,6 +54,21 @@ const hasMore = computed(() => items.value.length < total.value)
 
 function typeLabel(type: string): string {
   return TYPE_LABELS[type] ?? type
+}
+
+function formatExpiry(input: string | null | undefined): string {
+  if (!input) {
+    return ''
+  }
+  const parsed = new Date(input.replace(' ', 'T'))
+  if (Number.isNaN(parsed.getTime())) {
+    const matched = /^(\d{4}-\d{2}-\d{2})/.exec(input.trim())
+    return matched ? matched[1] : ''
+  }
+  const y = parsed.getFullYear()
+  const m = String(parsed.getMonth() + 1).padStart(2, '0')
+  const d = String(parsed.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
 }
 
 function formatPoints(value: number): string {
@@ -107,6 +125,10 @@ watch(() => props.visible, (open) => {
     direction.value = 'all'
     void load(true)
   }
+  else {
+    requestEpoch++
+    loading.value = false
+  }
 })
 </script>
 
@@ -138,7 +160,7 @@ watch(() => props.visible, (open) => {
       </view>
 
       <scroll-view scroll-y class="body">
-        <text v-if="errorText" class="state state-err">
+        <text v-if="errorText && items.length === 0" class="state state-err">
           {{ errorText }}
         </text>
         <text v-else-if="loading && items.length === 0" class="state">
@@ -159,6 +181,9 @@ watch(() => props.visible, (open) => {
               <text class="row-time">
                 {{ formatDateTime(item.createdAt) }}
               </text>
+              <text v-if="formatExpiry(item.expiresAt)" class="row-time">
+                有效期至 {{ formatExpiry(item.expiresAt) }}
+              </text>
             </view>
             <text class="row-pts" :class="item.points >= 0 ? 'pts-in' : 'pts-out'">
               {{ formatPoints(item.points) }}
@@ -166,13 +191,16 @@ watch(() => props.visible, (open) => {
           </view>
         </view>
 
+        <text v-if="errorText && items.length > 0" class="more-err">
+          {{ errorText }}
+        </text>
         <button
           v-if="hasMore"
           class="btn btn-soft btn-block more-btn"
           :disabled="loading"
           @click="load(false)"
         >
-          {{ loading ? '加载中…' : '加载更多' }}
+          {{ loading ? '加载中…' : errorText && items.length > 0 ? '重试加载更多' : '加载更多' }}
         </button>
       </scroll-view>
     </view>
@@ -186,7 +214,7 @@ watch(() => props.visible, (open) => {
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 110;
+  z-index: 1000;
   display: flex;
   align-items: flex-end;
 }
@@ -324,6 +352,14 @@ watch(() => props.visible, (open) => {
 
 .pts-out {
   color: #b05526;
+}
+
+.more-err {
+  display: block;
+  margin-top: 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #c23b22;
 }
 
 .more-btn {

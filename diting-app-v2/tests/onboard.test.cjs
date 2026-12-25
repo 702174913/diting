@@ -74,6 +74,10 @@ function createHarness(rel, options = {}) {
       },
       redirectAfterUnauthorized() {},
     },
+    '@/utils/consentGate': {
+      needsConsentGate: () => options.needsConsentGate ?? false,
+      hasFullAccess: () => options.hasFullAccess ?? true,
+    },
     '@/api/record': {
       fetchTaskList: async () => {
         counter.fetchTaskList = (counter.fetchTaskList ?? 0) + 1
@@ -212,6 +216,44 @@ test('引导页完成：小程序未登录时静默微信登录，H5 跳登录�
   const coldAuthed = createHarness('pages/welcome/index.vue', { pages: [{}], store: { token: 'signed-in', userInfo: null } })
   await coldAuthed.state.finish()
   assert.deepEqual(coldAuthed.nav, ['/pages/home/index'])
+})
+
+test('未同意条款时：首页跳授权页；引导页 finish 不触发静默登录、H5 登录或手机号授权', async () => {
+  const home = createHarness('pages/home/index.vue', { needsConsentGate: true, hasFullAccess: false })
+  home.hooks.onShow()
+  assert.deepEqual(home.nav, ['/pages/consent/index'])
+  assert.equal(home.counter.fetchTaskList ?? 0, 0)
+
+  let loginCalls = 0
+  let phoneRoutes = 0
+  const mpDeclined = createHarness('pages/welcome/index.vue', {
+    hasFullAccess: false,
+    store: {
+      token: '',
+      userInfo: { needPhoneAuth: true },
+      needsPhoneAuth: true,
+      ensureLogin: async () => {
+        loginCalls += 1
+        return true
+      },
+      routeToPhoneAuth: () => {
+        phoneRoutes += 1
+      },
+    },
+  })
+  await mpDeclined.state.finish()
+  assert.equal(loginCalls, 0)
+  assert.equal(phoneRoutes, 0)
+  assert.deepEqual(mpDeclined.nav, ['back'])
+
+  const h5Declined = createHarness('pages/welcome/index.vue', {
+    hasFullAccess: false,
+    store: { token: '', userInfo: null, ensureLogin: async () => { loginCalls += 1; return true } },
+    deps: { '@/utils/platform': { IS_H5: true } },
+  })
+  await h5Declined.state.finish()
+  assert.equal(loginCalls, 0)
+  assert.deepEqual(h5Declined.nav, ['back'])
 })
 
 test('引导页只做教学：教程中不请求接口、不写登录态；完成才静默登录', () => {

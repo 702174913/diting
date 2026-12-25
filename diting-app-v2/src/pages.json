@@ -10,7 +10,7 @@
     {
       "path": "pages/home/index",
       "style": {
-        "navigationBarTitleText": "谛听",
+        "navigationBarTitleText": "递听",
         "navigationStyle": "custom"
       }
     },
@@ -18,7 +18,7 @@
     {
       "path": "pages/login/index",
       "style": {
-        "navigationBarTitleText": "登录谛听",
+        "navigationBarTitleText": "登录递听",
         "navigationStyle": "custom"
       }
     },
@@ -40,7 +40,7 @@
     {
       "path": "pages/about/index",
       "style": {
-        "navigationBarTitleText": "安心",
+        "navigationBarTitleText": "我的",
         "navigationStyle": "custom"
       }
     },
@@ -76,10 +76,19 @@
         "navigationBarTextStyle": "black"
       }
     },
+    // #ifndef H5
+    {
+      "path": "pages/phone-auth/index",
+      "style": {
+        "navigationBarTitleText": "手机号授权",
+        "navigationStyle": "custom"
+      }
+    },
+    // #endif
     {
       "path": "pages/welcome/index",
       "style": {
-        "navigationBarTitleText": "怎么用谛听",
+        "navigationBarTitleText": "怎么用递听",
         "navigationStyle": "custom"
       }
     }
@@ -92,7 +101,7 @@
     "list": [
       {
         "pagePath": "pages/home/index",
-        "text": "今天",
+        "text": "首页",
         "iconPath": "static/tabbar/home-off.png",
         "selectedIconPath": "static/tabbar/home-on.png"
       },
@@ -110,7 +119,7 @@
       },
       {
         "pagePath": "pages/about/index",
-        "text": "安心",
+        "text": "我的",
         "iconPath": "static/tabbar/care-off.png",
         "selectedIconPath": "static/tabbar/care-on.png"
       }
@@ -118,7 +127,7 @@
   },
   "globalStyle": {
     "navigationBarTextStyle": "black",
-    "navigationBarTitleText": "谛听",
+    "navigationBarTitleText": "递听",
     "navigationBarBackgroundColor": "#FBF6F0",
     "backgroundColor": "#FBF6F0"
   }

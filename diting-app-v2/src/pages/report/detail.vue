@@ -40,6 +40,8 @@ import { messageOf } from '@/utils/errors'
 import { ApiError, isTokenExpiredCode } from '@/api/request'
 import { reportPresentation } from '@/utils/reportPresentation'
 import { requireH5Login } from '@/utils/h5Auth'
+import { isJwtExpired } from '@/utils/jwt'
+import { IS_H5 } from '@/utils/platform'
 import { createPolling } from '@/utils/polling'
 import { isFailed, needsPolling } from '@/utils/taskStatus'
 import { useShareContent } from '@/utils/share'
@@ -49,14 +51,19 @@ import checkSage from '@/static/icons/check-sage.png'
 const userStore = useUserStore()
 
 // #ifdef MP-WEIXIN
-onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
+onShareAppMessage(useShareContent('/pages/home/index', '递听 · 那段通话，有人替你再听一遍'))
 // #endif
 const report = ref<ReportDetail | null>(null)
 const loading = ref(true)
 const loadError = ref('')
 const currentReportId = ref(0)
 let loadGeneration = 0
+let assetsGeneration = 0
+let pdfCostGeneration = 0
+let pendingPhoneAuthLoad = false
+let pollingAuthRetried = false
 const exporting = ref(false)
+const confirmingExport = ref(false)
 /** PDF 首次下载积分（由 GET /api/client/points 下发，用于按钮提示与下载前确认） */
 const pdfDownloadCost = ref<number | null>(null)
 /** 问题 / 对话两个 Tab：默认先回答「这通电话有没有要留意的」 */
@@ -83,8 +90,21 @@ const audioTotal = computed(() => audioDuration.value > 0
   ? audioDuration.value
   : (report.value?.durationSec ?? 0))
 let audioSeeking = false
+let audioSeekResetTimer: ReturnType<typeof setTimeout> | null = null
 let audioContext: ReturnType<typeof uni.createInnerAudioContext> | null = null
 let audioContextUrl = ''
+
+function clearAudioSeekTimer() {
+  if (audioSeekResetTimer !== null) {
+    clearTimeout(audioSeekResetTimer)
+    audioSeekResetTimer = null
+  }
+}
+
+function resetAudioSeeking() {
+  clearAudioSeekTimer()
+  audioSeeking = false
+}
 
 /**
  * 处理中：查任务状态（不拉整份报告，也不签对象存储地址）。
@@ -110,23 +130,46 @@ const polling = createPolling({
       taskDurationSec.value = res.durationSec
     }
     statusHint.value = ''
+    pollingAuthRetried = false
     syncTitle()
-    if (previous !== null && previous !== res.status && !needsPolling(res.status)) {
+    if (!needsPolling(res.status)) {
       if (res.status === 'DELETED') {
         // 记录已被删除（别处删的）：页面留不住内容，回到「不存在」态
         report.value = null
         assets.value = []
       }
-      else {
-        void loadReport(id, true)
+      else if ((previous !== null && previous !== res.status) || !presentation.value.published) {
+        await loadReport(id, true)
+        await loadAssets(id)
       }
     }
     // 终态和等待确认说话人停止轮询；确认动作会显式重启
     return needsPolling(res.status)
   },
   onError: (error) => {
-    // 登录失效由请求层统一处理，不在这里重复提示
-    if (error instanceof ApiError && isTokenExpiredCode(error.code)) {
+    const handleExpired = () => {
+      polling.stop()
+      taskStatus.value = null
+      report.value = null
+      loadError.value = '登录状态已失效，请点击重试'
+    }
+    // 登录失效：H5 由请求层统一跳登录；小程序尝试静默续登一次
+    if (error instanceof ApiError && typeof isTokenExpiredCode === 'function' && isTokenExpiredCode(error.code)) {
+      if (!IS_H5 && !pollingAuthRetried && typeof userStore.ensureLogin === 'function') {
+        pollingAuthRetried = true
+        void userStore.ensureLogin().then((ok) => {
+          if (!ok && visible) {
+            handleExpired()
+          }
+        }).catch(() => {
+          if (visible) {
+            handleExpired()
+          }
+        })
+      }
+      else if (!IS_H5) {
+        handleExpired()
+      }
       return
     }
     // 网络抖动不打扰用户，也不无限重试：只在失败时给一句提示
@@ -142,7 +185,7 @@ const confirmingSpeakers = ref(false)
 function initSpeakerPicks(speakers: SpeakerSample[]) {
   const picks: Record<string, 'agent' | 'customer'> = {}
   speakers.forEach((speaker, index) => {
-    // 默认把第一个说话人当客服、其余当客户，用户可改
+    // 默认把第一个说话人当催收方、其余当被催收方，用户可改
     picks[speaker.speakerId] = index === 0 ? 'agent' : 'customer'
   })
   speakerPicks.value = picks
@@ -216,10 +259,12 @@ function ensureAudioContext(): ReturnType<typeof uni.createInnerAudioContext> {
   })
   context.onStop(() => {
     audioPlaying.value = false
+    resetAudioSeeking()
   })
   context.onEnded(() => {
     audioPlaying.value = false
     audioCurrent.value = 0
+    resetAudioSeeking()
   })
   context.onCanplay(() => {
     if (Number.isFinite(context.duration) && context.duration > 0) {
@@ -238,6 +283,7 @@ function ensureAudioContext(): ReturnType<typeof uni.createInnerAudioContext> {
   context.onError(() => {
     audioPlaying.value = false
     audioError.value = '录音加载失败，请稍后重试'
+    resetAudioSeeking()
   })
   audioContext = context
   return context
@@ -246,10 +292,16 @@ function ensureAudioContext(): ReturnType<typeof uni.createInnerAudioContext> {
 function onAudioChanging(event: { detail: { value: number } }) {
   audioSeeking = true
   audioCurrent.value = event.detail.value
+  clearAudioSeekTimer()
+  // 真机滑动中断未触发 change 时，超时自动恢复进度更新
+  audioSeekResetTimer = setTimeout(() => {
+    audioSeekResetTimer = null
+    audioSeeking = false
+  }, 5000)
 }
 
 function onAudioChange(event: { detail: { value: number } }) {
-  audioSeeking = false
+  resetAudioSeeking()
   const url = audioUrl.value
   if (!url) {
     return
@@ -333,15 +385,22 @@ const originalsAvailable = computed(() => assets.value.some(item => Boolean(item
 
 async function loadAssets(id: number) {
   const token = userStore.token
+  const generation = ++assetsGeneration
   if (!token) {
+    assets.value = []
     return
   }
   try {
-    assets.value = await fetchAssets(id, token)
+    const list = await fetchAssets(id, token)
+    if (generation === assetsGeneration && currentReportId.value === id && token === userStore.token) {
+      assets.value = list
+    }
   }
   catch {
     // 资产拉取失败不影响报告阅读：图片区显示为空
-    assets.value = []
+    if (generation === assetsGeneration && currentReportId.value === id && token === userStore.token) {
+      assets.value = []
+    }
   }
 }
 
@@ -380,9 +439,8 @@ async function loadReport(id: number, keepVisible = false) {
       if (result.needsSpeakerMapping && (result.speakers?.length ?? 0) > 0) {
         initSpeakerPicks(result.speakers ?? [])
       }
-      // 等待确认说话人也要把当前状态摆出来，让标题与按钮立刻就位
-      if (result.taskStatus === 'WAITING_SPEAKER') {
-        taskStatus.value = 'WAITING_SPEAKER'
+      if (result.taskStatus) {
+        taskStatus.value = result.taskStatus as TaskStatus
         syncTitle()
       }
     }
@@ -399,9 +457,22 @@ async function loadReport(id: number, keepVisible = false) {
   }
 }
 
-function retryReport() {
-  if (currentReportId.value > 0 && requireH5Login(userStore.token, 'history', `/pages/report/detail?id=${currentReportId.value}`)) {
-    loadReport(currentReportId.value)
+async function retryReport() {
+  const id = currentReportId.value
+  if (id <= 0) {
+    return
+  }
+  if (!IS_H5 && (!userStore.token || (typeof isJwtExpired === 'function' && isJwtExpired(userStore.token))) && typeof userStore.ensureLogin === 'function') {
+    const ok = await userStore.ensureLogin()
+    if (!ok) {
+      loadError.value = '登录状态已失效，请稍后重试'
+      return
+    }
+  }
+  if (requireH5Login(userStore.token, 'history', `/pages/report/detail?id=${id}`)) {
+    pollingAuthRetried = false
+    void loadReport(id)
+    void loadAssets(id)
   }
 }
 
@@ -459,7 +530,10 @@ async function save(_withAudio: boolean) {
         uni.hideLoading()
         uni.showToast({ title: '已保存，可在浏览器下载列表里查看', icon: 'none' })
       }
-      catch {
+      catch (error) {
+        if (error instanceof ApiError) {
+          throw error
+        }
         // 兜底：fetch 被 CORS/网络挡下时，仍把地址交给浏览器（服务端已带 attachment 文件名）
         uni.hideLoading()
         saveViaUrl(downloadUrl, fileName)
@@ -507,6 +581,9 @@ function uniqueZipName(name: string, used: Set<string>): string {
  * 原件本身已是压缩格式，ZIP 只做 store；同名原件自动加序号。
  */
 async function saveBundle(current: ReportDetail, token: string) {
+  if (exporting.value) {
+    return
+  }
   exporting.value = true
   uni.showLoading({ title: '正在打包…' })
   try {
@@ -549,12 +626,15 @@ async function saveBundle(current: ReportDetail, token: string) {
 
 /** 拉取 PDF 下载所需积分（静默失败，不影响页面浏览） */
 async function loadPdfCost(token: string) {
+  const generation = ++pdfCostGeneration
   if (!token) {
     return null
   }
   try {
     const summary = await fetchPoints(token)
-    pdfDownloadCost.value = summary.pdfDownloadCost ?? 0
+    if (generation === pdfCostGeneration && token === userStore.token) {
+      pdfDownloadCost.value = summary.pdfDownloadCost ?? 0
+    }
     return summary
   }
   catch {
@@ -593,14 +673,22 @@ async function confirmPdfDownloadPoints(token: string, withAudio: boolean): Prom
 async function exportReport(withAudio: boolean) {
   const current = report.value
   const token = userStore.token
-  if (!current || !token || exporting.value) {
+  if (!current || !token || exporting.value || confirmingExport.value) {
     return
   }
   if (!presentation.value.published) {
     uni.showToast({ title: '报告完成后才能保存', icon: 'none' })
     return
   }
-  if (!(await confirmPdfDownloadPoints(token, withAudio))) {
+  confirmingExport.value = true
+  let confirmed = false
+  try {
+    confirmed = await confirmPdfDownloadPoints(token, withAudio)
+  }
+  finally {
+    confirmingExport.value = false
+  }
+  if (!confirmed || exporting.value) {
     return
   }
   if (withAudio) {
@@ -625,7 +713,25 @@ async function saveInBrowser(url: string, fileName: string) {
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`)
   }
-  const objectUrl = URL.createObjectURL(await res.blob())
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  const isPdf = bytes.length >= 5
+    && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2D
+  if (!isPdf) {
+    let message = '下载的文件不是有效 PDF，请重试'
+    if (bytes.length <= 64 * 1024 && typeof TextDecoder !== 'undefined') {
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { message?: string }
+        if (parsed?.message) {
+          message = parsed.message
+        }
+      }
+      catch {
+        // 非 JSON 保持默认提示
+      }
+    }
+    throw new ApiError(500, message)
+  }
+  const objectUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }))
   saveViaUrl(objectUrl, fileName)
   // 立刻 revoke 会让部分浏览器拿到空文件：留一拍再释放
   setTimeout(() => URL.revokeObjectURL(objectUrl), 4000)
@@ -827,6 +933,19 @@ onLoad(async (query) => {
     loading.value = false
     return
   }
+  if (userStore.needsPhoneAuth) {
+    pendingPhoneAuthLoad = true
+    loading.value = false
+    if (typeof userStore.routeToPhoneAuth === 'function') {
+      userStore.routeToPhoneAuth({ force: true })
+    }
+    else {
+      uni.navigateTo({ url: '/pages/phone-auth/index' })
+    }
+    return
+  }
+  pendingPhoneAuthLoad = false
+  pollingAuthRetried = false
   void loadPdfCost(userStore.token)
   ready.value = true
   void loadReport(id)
@@ -840,6 +959,17 @@ onLoad(async (query) => {
 
 onShow(() => {
   visible = true
+  if (pendingPhoneAuthLoad && currentReportId.value > 0 && !userStore.needsPhoneAuth && userStore.token) {
+    pendingPhoneAuthLoad = false
+    pollingAuthRetried = false
+    void loadPdfCost(userStore.token)
+    void loadReport(currentReportId.value)
+    void loadAssets(currentReportId.value)
+    syncTitle()
+    ready.value = true
+    polling.start()
+    return
+  }
   if (ready.value) {
     polling.start()
   }
@@ -848,12 +978,14 @@ onShow(() => {
 onHide(() => {
   visible = false
   polling.stop()
+  resetAudioSeeking()
   audioContext?.pause()
 })
 
 onUnload(() => {
   visible = false
   polling.stop()
+  resetAudioSeeking()
   audioContext?.destroy()
   audioContext = null
   audioContextUrl = ''
@@ -914,7 +1046,7 @@ onUnload(() => {
               tabindex="0"
               @click="pickSpeakerRole(speaker.speakerId, 'agent')"
             >
-              <text>客服</text>
+              <text>催收方</text>
             </view>
             <view
               class="speaker-role"
@@ -923,7 +1055,7 @@ onUnload(() => {
               tabindex="0"
               @click="pickSpeakerRole(speaker.speakerId, 'customer')"
             >
-              <text>客户</text>
+              <text>被催收方</text>
             </view>
           </view>
         </view>

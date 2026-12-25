@@ -7,7 +7,7 @@ export function requireH5Login(token: string, returnTab: ReturnTab, resumePath?:
   // #ifdef H5
   if (!token || isJwtExpired(token)) {
     if (getCurrentPages().at(-1)?.route !== 'pages/login/index') {
-      const resume = resumePath ? `&resume=${resumePath}` : ''
+      const resume = resumePath ? `&resume=${encodeURIComponent(resumePath)}` : ''
       uni.navigateTo({ url: `/pages/login/index?returnTab=${returnTab}${resume}` })
     }
     return false

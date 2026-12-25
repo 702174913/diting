@@ -1,6 +1,41 @@
 # diting-app 接口文档
 
-本文整理前端 `src/api` 对接的全部服务端接口，包含请求方式、路径、入参与返回参数。
+> **⚠️ 文档已过期（Legacy）**：下方第 1～6 节描述的是旧版后端接口（`/api/auth/**`、`/api/agreements`、`/api/upload/sign`、`/api/task/**`、`/api/report/**`、`/api/privacy/erase`）。当前前端 `src/api/*` 已迁移至新版后端 `/api/client/**` 与 `/api/legal/**`，请以以下速查表及 `src/api/*.ts` 源码为准。
+
+## 0. 现行后端接口速查（`/api/client/**` & `/api/legal/**`）
+
+统一信封：`{ code: number, message: string | null, data: T, errorCode?: string | null }`（`code === 0` 为成功，失败时 `errorCode` 例如 `PHONE_AUTH_REQUIRED`）。
+
+| 模块 | 方法 | 路径 | 说明 |
+|---|---|---|---|
+| 认证 | POST | `/api/client/auth/login` | H5 账号密码登录 |
+| 认证 | POST | `/api/client/auth/register` | H5 注册（可带 `inviteCode`） |
+| 认证 | POST | `/api/client/auth/wechat-login` | 微信小程序登录（`code`、`inviteCode?`、`phoneCode?`） |
+| 认证 | POST | `/api/client/auth/wechat-phone` | 已登录微信用户绑定手机号（`phoneCode`） |
+| 认证 | PUT | `/api/client/auth/password` | 修改密码 |
+| 用户 | GET / PUT | `/api/client/user/me` | 查询 / 修改当前用户资料 |
+| 法律条文 | GET | `/api/legal/list` | 公共协议清单（免登录） |
+| 法律条文 | GET | `/api/legal/{key}` | 公共协议正文（免登录，`key` 需 URL 编码） |
+| 积分 | GET | `/api/client/points` | 积分余额、费率、首传免费与订阅模板 ID |
+| 积分 | POST | `/api/client/points/checkin` | 每日签到（重复签到 409） |
+| 积分 | POST | `/api/client/points/expiry-subscription` | 上报积分到期订阅消息授权 |
+| 积分 | GET | `/api/client/points/transactions` | 积分明细分页（`page` 从 0 起） |
+| 邀请 | GET | `/api/client/invite` | 邀请码、邀请路径与日/月上限概览 |
+| 上传 | POST | `/api/client/upload/audio` | 单段录音上传（multipart `file`） |
+| 上传 | POST | `/api/client/upload/images` | 图片批量上传（multipart `files`，最多 10 张） |
+| 质检 | GET | `/api/client/qc/analyze/popup-questions` | 提交前弹框问卷题目 |
+| 质检 | POST | `/api/client/qc/analyze` | 提交智能质检任务 |
+| 质检 | GET | `/api/client/qc/analyze` | 质检记录列表（`page` 从 0 起） |
+| 质检 | GET | `/api/client/qc/analyze/{id}` | 质检任务详情 |
+| 质检 | DELETE | `/api/client/qc/analyze/{id}` | 删除单条质检记录 |
+| 质检 | PUT | `/api/client/qc/analyze/{id}/speaker-mapping` | 确认说话人映射并执行质检 |
+| 质检 | GET | `/api/client/qc/analyze/{id}/media` | 任务媒体原件（OSS 短链） |
+| 质检 | POST | `/api/client/qc/analyze/{id}/report-token` | 签发 PDF 预览/下载短链（`?purpose=view\|download`） |
+| 规则引擎 | POST | `/api/client/qc/check` / `/api/client/qc/session` | 单句 / 整通规则检测 |
+
+---
+
+本文整理前端 `src/api` 对接的全部服务端接口（旧版归档），包含请求方式、路径、入参与返回参数。
 
 ## 1. 通用约定
 

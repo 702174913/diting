@@ -65,7 +65,13 @@ async function uploadAudioInBrowser(
   file: { path: string, name: string },
   onProgress?: (percent: number | null) => void,
 ): Promise<UploadResponse> {
-  const source = await fetch(file.path, { credentials: 'omit' })
+  let source: Response
+  try {
+    source = await fetch(file.path, { credentials: 'omit' })
+  }
+  catch {
+    throw new ApiError(0, '网络异常，请稍后重试')
+  }
   if (!source.ok) {
     throw new ApiError(source.status, '读取所选录音失败，请重新选择')
   }
@@ -73,7 +79,13 @@ async function uploadAudioInBrowser(
   form.append('file', await source.blob(), file.name)
   onProgress?.(null)
   // 不手写 Content-Type，由浏览器生成 multipart boundary。
-  const response = await fetch(url, { method: 'POST', credentials: 'omit', headers: header, body: form })
+  let response: Response
+  try {
+    response = await fetch(url, { method: 'POST', credentials: 'omit', headers: header, body: form })
+  }
+  catch {
+    throw new ApiError(0, '网络异常，请稍后重试')
+  }
   onProgress?.(100)
   return parseUploadResponse<UploadResponse>(await response.text(), response.status, header.Authorization ? tokenOf(header.Authorization) : '')
 }
@@ -93,13 +105,25 @@ async function uploadImagesInBrowser(
 ): Promise<UploadResponse[]> {
   const form = new FormData()
   for (const file of files) {
-    const source = await fetch(file.path, { credentials: 'omit' })
+    let source: Response
+    try {
+      source = await fetch(file.path, { credentials: 'omit' })
+    }
+    catch {
+      throw new ApiError(0, '网络异常，请稍后重试')
+    }
     if (!source.ok) {
       throw new ApiError(source.status, '读取所选图片失败，请重新选择')
     }
     form.append('files', await source.blob(), file.name)
   }
-  const response = await fetch(url, { method: 'POST', credentials: 'omit', headers: header, body: form })
+  let response: Response
+  try {
+    response = await fetch(url, { method: 'POST', credentials: 'omit', headers: header, body: form })
+  }
+  catch {
+    throw new ApiError(0, '网络异常，请稍后重试')
+  }
   return parseUploadResponse<UploadResponse[]>(await response.text(), response.status, token)
 }
 
@@ -156,11 +180,12 @@ async function uploadImagesInMp(
     uni.request({
       url,
       method: 'POST',
+      withCredentials: false,
       header: {
         ...header,
         'Content-Type': `multipart/form-data; boundary=${boundary}`,
       },
-      data: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer,
+      data: body.buffer as ArrayBuffer,
       success: (res) => {
         try {
           resolve(parseUploadResponse<UploadResponse[]>(res.data, res.statusCode, token))

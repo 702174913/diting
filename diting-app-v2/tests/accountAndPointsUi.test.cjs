@@ -50,7 +50,7 @@ test('PDF 导出前弹出积分确认提醒：取消不下载，确认后才签�
     '@/stores/user': { useUserStore: () => ({ token: 'tok', userInfo: { id: 1 }, ensureLogin: async () => true }) },
     '@/utils/h5Auth': { requireH5Login: () => true },
     '@/utils/share': { useShareContent: () => () => ({}) },
-    '@/utils/format': { formatDateTime: s => s },
+    '@/utils/format': { formatDateTime: s => s, formatDate: s => s },
     '@/utils/reportNotes': { displayViolationNote: s => s },
     '@/utils/errors': { messageOf: () => '失败' },
     '@/utils/zip': { createZip: () => new Uint8Array() },
@@ -219,7 +219,7 @@ test('积分明细弹层支持筛选与分页加载，类型枚举映射为中�
         }
       },
     },
-    '@/utils/format': { formatDateTime: s => s },
+    '@/utils/format': { formatDateTime: s => s, formatDate: s => s },
     '@/utils/errors': { messageOf: e => e.message },
   }
   const exports = {}
@@ -253,6 +253,7 @@ test('账号设置弹层支持修改资料与修改密码并做本地校验', as
   const deps = {
     'vue': vue,
     '@/utils/accountForm': loadAccountForm(),
+    '@/utils/platform': { IS_H5: true },
     '@/api/auth': {
       updateProfile: async (_token, payload) => {
         profilePayloads.push(payload)
@@ -297,6 +298,39 @@ test('账号设置弹层支持修改资料与修改密码并做本地校验', as
   await pwdState.submitPassword()
   assert.deepEqual(JSON.parse(JSON.stringify(passwordPayloads[0])), { oldPwd: '123456', newPwd: '654321' })
   assert.equal(emitted.at(-1)[0], 'passwordChanged')
+})
+
+test('小程序端修改资料时手机号不可编辑，提交资料不携带手机号', async () => {
+  const { filename, script, template } = compileSfc('components/AccountSettingsSheet.vue', 'account-settings-mp')
+  assert.match(template, /:disabled="!phoneEditable"/)
+  const profilePayloads = []
+  const deps = {
+    'vue': vue,
+    '@/utils/accountForm': loadAccountForm(),
+    '@/utils/platform': { IS_H5: false },
+    '@/api/auth': {
+      updateProfile: async (_token, payload) => {
+        profilePayloads.push(payload)
+        return { id: 1, username: 'zhangsan', ...payload, hasPassword: true, hasWechat: true }
+      },
+      changePassword: async () => null,
+    },
+    '@/utils/errors': { messageOf: e => e.message },
+  }
+  const exports = {}
+  vm.runInNewContext(transpile(script.content, filename), {
+    exports,
+    require: name => deps[name] ?? {},
+  }, { filename })
+  const state = exports.default.setup(
+    { visible: true, mode: 'profile', token: 'tok', userInfo: { id: 1, username: 'zhangsan', nickname: '张三', phone: '13900139000' } },
+    { expose() {}, emit() {} },
+  )
+  assert.equal(state.phoneEditable, false)
+  state.nickname.value = '张三丰'
+  state.phone.value = '13800138000'
+  await state.submitProfile()
+  assert.deepEqual(JSON.parse(JSON.stringify(profilePayloads[0])), { nickname: '张三丰', email: '' })
 })
 
 test('安心页集成账号设置、积分明细与到期日、完整邀请信息且置顶展示（无退出登录入口）', () => {

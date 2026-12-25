@@ -45,14 +45,14 @@ const caption = computed(() => {
 })
 
 const subtitle = computed(() => {
-  const size = formatDuration(props.durationSec)
+  const size = props.durationSec > 0 ? formatDuration(props.durationSec) : ''
   if (props.status === 'COMPLETED') {
-    return `${size} · 已听完`
+    return size ? `${size} · 已听完` : '已听完'
   }
   if (props.status === 'FAILED' || props.status === 'INVALID') {
-    return `${size} · 可以重新上传一次`
+    return size ? `${size} · 可以重新上传一次` : '可以重新上传一次'
   }
-  return size
+  return size || '正在处理中'
 })
 </script>
 
@@ -69,7 +69,7 @@ const subtitle = computed(() => {
       <view class="track-i" :style="{ width: `${percent}%` }" />
     </view>
     <view v-if="lines.length" class="lines">
-      <view v-for="line in lines" :key="line.ts" class="lines-ln">
+      <view v-for="(line, index) in lines" :key="`${line.ts}-${index}`" class="lines-ln">
         <text class="lines-ts">{{ line.ts }}</text>
         <text>{{ line.before }}</text><text v-if="line.hit" class="lines-hl">{{ line.hit }}</text><text>{{ line.after }}</text>
       </view>

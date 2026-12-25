@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 上传前的同意与积分确认弹层。
- * 定稿要求：上传前明确征求同意、列明本次预计消耗积分与四条承诺，不做含糊表述。
+ * 定稿要求：上传前明确征求同意并列明本次预计消耗积分，不做含糊表述。
  */
 import { computed } from 'vue'
 import type { QcCostEstimate } from '@/utils/pointsCost'
@@ -10,24 +10,19 @@ interface Props {
   visible: boolean
   filename?: string
   costEstimate?: QcCostEstimate | null
+  busy?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
   filename: '',
   costEstimate: null,
+  busy: false,
 })
 
 const emit = defineEmits<{
   confirm: []
   cancel: []
 }>()
-
-const promises = [
-  '上传前会明确征求你同意，随时可以撤回',
-  '传输和存储全程加密',
-  '处理完可以一键彻底删除，不留副本',
-  '不会拿去训练，不会给任何人看',
-]
 
 const costHeadline = computed(() => {
   const est = props.costEstimate
@@ -37,10 +32,13 @@ const costHeadline = computed(() => {
   if (est.audioDurationUnknown) {
     return est.totalCost > 0 ? `至少 ${est.totalCost} 积分` : '按实际时长计费'
   }
-  return est.totalCost === 0 ? '0 积分（本次免费）' : `${est.totalCost} 积分`
+  return `${est.totalCost} 积分`
 })
 
 const confirmLabel = computed(() => {
+  if (props.busy) {
+    return '提交中…'
+  }
   const est = props.costEstimate
   if (!est) {
     return '同意并上传'
@@ -52,7 +50,7 @@ const confirmLabel = computed(() => {
     return est.totalCost > 0 ? `确认并上传（至少 ${est.totalCost} 积分）` : '确认并上传'
   }
   if (est.totalCost === 0) {
-    return '同意并免费上传'
+    return '同意并上传'
   }
   return `确认消耗 ${est.totalCost} 积分并上传`
 })
@@ -94,18 +92,13 @@ const confirmLabel = computed(() => {
             还差 {{ costEstimate.totalCost - costEstimate.balance }} 积分，每日签到可得 {{ costEstimate.checkinReward }} 积分
           </text>
         </view>
-
-        <view v-for="(item, index) in promises" :key="item" class="li" :class="{ 'li-last': index === promises.length - 1 }">
-          <text class="li-k">✓</text>
-          <text class="li-t">{{ item }}</text>
-        </view>
       </scroll-view>
 
       <view class="foot" @touchmove.stop.prevent>
         <button
           class="btn btn-main btn-block sheet-confirm"
-          :disabled="Boolean(costEstimate?.insufficient)"
-          @click="emit('confirm')"
+          :disabled="busy || Boolean(costEstimate?.insufficient)"
+          @click="!busy && !costEstimate?.insufficient && emit('confirm')"
         >
           {{ confirmLabel }}
         </button>
@@ -124,7 +117,7 @@ const confirmLabel = computed(() => {
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 100;
+  z-index: 1000;
   display: flex;
   align-items: flex-end;
 }

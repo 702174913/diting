@@ -408,18 +408,18 @@ test('图片批量一次请求，多个 files 字段、按输入顺序返回 ID'
   assert.deepEqual(responses.map(item => item.id), [21, 22])
 })
 
-test('图片批量校验：超过 9 张、不支持格式与超大文件都被本地拦截，不发请求', async () => {
+test('图片批量校验：超过 10 张、不支持格式与超大文件都被本地拦截，不发请求', async () => {
   const c = client({ readFile: options => options.success({ data: new Uint8Array(1).buffer }) })
   const api = c.load('@/api/upload')
-  const nine = Array.from({ length: 9 }, (_, i) => ({ path: `tmp/${i}.png`, name: `${i}.png`, size: 10 }))
-  const ten = [...nine, { path: 'tmp/x.png', name: 'x.png', size: 10 }]
-  await assert.rejects(api.uploadImages(ten, c.token))
+  const ten = Array.from({ length: 10 }, (_, i) => ({ path: `tmp/${i}.png`, name: `${i}.png`, size: 10 }))
+  const eleven = [...ten, { path: 'tmp/x.png', name: 'x.png', size: 10 }]
+  await assert.rejects(api.uploadImages(eleven, c.token))
   await assert.rejects(api.uploadImages([{ path: 'tmp/a.heic', name: 'a.heic', size: 10 }], c.token))
   await assert.rejects(api.uploadImages([{ path: 'tmp/a.png', name: 'a.png', size: 0 }], c.token))
   await assert.rejects(api.uploadImages([{ path: 'tmp/a.png', name: 'a.png', size: 10 * 1024 * 1024 + 1 }], c.token))
   assert.equal(c.calls.length, 0)
-  // 校验通过的 9 张走一次批量请求（微信端手工 multipart）
-  await api.uploadImages(nine, c.token)
+  // 校验通过的 10 张走一次批量请求（微信端手工 multipart）
+  await api.uploadImages(ten, c.token)
   assert.equal(c.calls.length, 1)
 })
 
@@ -477,6 +477,22 @@ test('弹框题目来自 popup-questions 接口，答案原样带回', async () 
 /* ---------- PDF 报告短链 ---------- */
 
 test('report-token：purpose 走查询串，downloadUrl 拼上基址成完整地址', async () => {
+  const makeResponse = (body, { status = 200, contentType = 'application/json' } = {}) => {
+    const raw = typeof body === 'string' ? body : JSON.stringify(body)
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: {
+        get: name => (String(name).toLowerCase() === 'content-type' ? contentType : null),
+      },
+      json: async () => JSON.parse(raw),
+      text: async () => raw,
+      arrayBuffer: async () => {
+        const buf = Buffer.from(raw)
+        return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+      },
+    }
+  }
   const requested = []
   const c = client({ globals: {
     document: {},
@@ -484,13 +500,13 @@ test('report-token：purpose 走查询串，downloadUrl 拼上基址成完整地
       requested.push({ url, init })
       // report-token 是 JSON 接口；随后按短链地址拉取 PDF 字节流
       if (String(url).includes('/report-token')) {
-        return new Response(JSON.stringify({
+        return makeResponse({
           code: 0,
           message: 'ok',
           data: { fileName: '【递听】DT-20261206-000002.pdf', viewUrl: '/api/client/qc/report/T/v.pdf', downloadUrl: '/api/client/qc/report/T/d.pdf?download=1' },
-        }), { headers: { 'content-type': 'application/json' } })
+        })
       }
-      return new Response('%PDF-1.4 test', { headers: { 'content-type': 'application/pdf' } })
+      return makeResponse('%PDF-1.4 test', { contentType: 'application/pdf' })
     },
   } })
   const api = c.load('@/api/record')
@@ -523,6 +539,55 @@ test('小程序真实 PDF 文件通过签名校验', async () => {
   await c.load('@/api/record').validateDownloadedPdf('/tmp/report.pdf', 200, c.token)
 })
 
+test('删除单条记录走 DELETE /api/client/qc/analyze/{id}', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: null }) })
+  const result = await c.load('@/api/record').deleteRecording(12, c.token)
+  assert.equal(c.calls[0].url, 'http://127.0.0.1:8080/api/client/qc/analyze/12')
+  assert.equal(c.calls[0].method, 'DELETE')
+  assert.equal(c.calls[0].header.Authorization, 'Bearer test-token')
+  assert.equal(result.status, 'DELETED')
+})
+
+test('微信登录可携带 phoneCode，手机号授权绑定走 /api/client/auth/wechat-phone', async () => {
+  const c = client({
+    respond: request => request.url.endsWith('/wechat-phone')
+      ? { code: 0, message: 'ok', data: { id: 7, username: 'wx_abc', nickname: '微信用户', phone: '13800138000', phoneBound: true, needPhoneAuth: false, pointsBalance: 60, inviteCode: 'INVITE01' } }
+      : { code: 0, message: 'ok', data: { token: 'wx-jwt', tokenType: 'Bearer', expiresIn: 7200, user: { id: 7, username: 'wx_abc', nickname: '微信用户', phone: null, phoneBound: false, needPhoneAuth: true, pointsBalance: 10, inviteCode: 'INVITE01' } } },
+  })
+  const auth = c.load('@/api/auth')
+  const login = await auth.loginByWechat('wx-code', 'INVITE01', 'phone-auth-code')
+  assert.deepEqual(plain(c.calls[0].data), { code: 'wx-code', inviteCode: 'INVITE01', phoneCode: 'phone-auth-code' })
+  assert.equal(login.userInfo.needPhoneAuth, true)
+  assert.equal(login.userInfo.phoneBound, false)
+  const bound = await auth.bindWechatPhone('phone-auth-code', 'wx-jwt')
+  assert.equal(c.calls[1].url, 'http://127.0.0.1:8080/api/client/auth/wechat-phone')
+  assert.equal(c.calls[1].method, 'POST')
+  assert.deepEqual(plain(c.calls[1].data), { phoneCode: 'phone-auth-code' })
+  assert.equal(bound.phoneBound, true)
+  assert.equal(bound.needPhoneAuth, false)
+})
+
+test('403 PHONE_AUTH_REQUIRED 解析 errorCode 为 PHONE_AUTH_REQUIRED 并触发手机号授权回调', async () => {
+  const c = client({ respond: () => ({ code: 403, message: '请先完成手机号授权', data: null, errorCode: 'PHONE_AUTH_REQUIRED' }), httpStatus: 403 })
+  const request = c.load('@/api/request')
+  let called = 0
+  request.onPhoneAuthRequired(() => { called++ })
+  await assert.rejects(
+    request.request({ url: '/api/client/qc/analyze' }),
+    error => error.code === 403 && error.symbol === 'PHONE_AUTH_REQUIRED',
+  )
+  assert.equal(called, 1)
+})
+
+test('积分到期订阅授权上报走 /api/client/points/expiry-subscription', async () => {
+  const c = client({ respond: () => ({ code: 0, message: 'ok', data: null }) })
+  const points = c.load('@/api/points')
+  await points.reportExpirySubscription(true, c.token)
+  assert.equal(c.calls[0].url, 'http://127.0.0.1:8080/api/client/points/expiry-subscription')
+  assert.equal(c.calls[0].method, 'POST')
+  assert.deepEqual(plain(c.calls[0].data), { subscribed: true })
+})
+
 /* ---------- 积分 / 邀请 / 法律条文 ---------- */
 
 test('积分概览、签到、明细走对的接口并原样返回', async () => {
@@ -553,33 +618,59 @@ test('邀请概览原样返回', async () => {
   assert.equal(invite.dailyLimit, 5)
 })
 
-test('法律条文是公共接口，不需要 Bearer；key 由固定清单收口', async () => {
-  const c = client({ respond: () => ({ code: 0, message: 'ok', data: { key: 'privacy-policy', title: '隐私保护指引', content: '<h1>…</h1>', updatedBy: 'admin', updatedAt: '2026-12-12T21:30:00+08:00' } }) })
+test('法律条文是公共接口，协议清单优先走 /api/legal/list，包含第五份 user-rules', async () => {
+  const list = [
+    { key: 'service-agreement', title: '软件许可及服务协议', updatedAt: '2026-12-23T11:18:09.550195Z' },
+    { key: 'privacy-policy', title: '隐私保护指引', updatedAt: '2026-12-23T11:18:09.628877Z' },
+    { key: 'personal-info-authorization', title: '个人信息收集与使用授权书', updatedAt: '2026-12-23T11:18:09.65927Z' },
+    { key: 'recording-authorization', title: '通话录音与语音识别授权协议', updatedAt: '2026-12-23T11:18:09.689794Z' },
+    { key: 'user-rules', title: '用户使用规则与免责声明', updatedAt: '2026-12-23T11:18:09.715878Z' },
+  ]
+  const c = client({
+    respond: request => request.url.endsWith('/api/legal/list')
+      ? { code: 0, message: 'ok', data: list }
+      : { code: 0, message: 'ok', data: { key: 'privacy-policy', title: '隐私保护指引', content: '<h1>…</h1>', updatedBy: 'admin', updatedAt: '2026-12-12T21:30:00+08:00' } },
+  })
   const legal = c.load('@/api/legal')
   const doc = await legal.fetchLegal('privacy-policy')
   assert.equal(c.calls[0].url, 'http://127.0.0.1:8080/api/legal/privacy-policy')
   assert.equal(c.calls[0].header.Authorization, undefined)
   assert.equal(doc.title, '隐私保护指引')
   assert.equal(legal.isLegalKey('privacy-policy'), true)
+  assert.equal(legal.isLegalKey('user-rules'), true)
   assert.equal(legal.isLegalKey('not-a-key'), false)
 
   const agreements = await c.load('@/api/agreement').fetchAgreements()
-  assert.equal(agreements.length, 4)
+  const listCall = c.calls.find(call => call.url.endsWith('/api/legal/list'))
+  assert.ok(listCall)
+  assert.equal(listCall.header.Authorization, undefined)
+  assert.equal(agreements.length, 5)
   assert.ok(agreements.some(item => item.key === 'service-agreement'))
+  assert.equal(agreements.find(item => item.key === 'user-rules').title, '用户使用规则与免责声明')
 })
 
 /* ---------- 页面可编译 ---------- */
 
-test('本次修改的 Vue 组件和页面可独立编译，不执行全局 build/typecheck/lint', () => {
-  for (const relative of ['pages/upload/index.vue', 'pages/report/detail.vue', 'components/SentenceItem.vue', 'components/MatchCard.vue', 'components/UploadSelection.vue', 'components/ReportExportActions.vue', 'components/AccountLoginSheet.vue', 'components/SurveySheet.vue', 'pages/about/index.vue', 'pages/consent/index.vue']) {
-    const filename = path.join(__dirname, '../src', relative)
+test('全部页面和组件 Vue SFC 可独立编译，不执行全局 build/typecheck/lint', () => {
+  const srcRoot = path.join(__dirname, '../src')
+  const collectVue = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name)
+    return entry.isDirectory() ? collectVue(full) : entry.name.endsWith('.vue') ? [full] : []
+  })
+  const files = [
+    ...collectVue(path.join(srcRoot, 'pages')),
+    ...collectVue(path.join(srcRoot, 'components')),
+  ].sort()
+  assert.ok(files.length >= 20, `预期至少扫描到 20 个 SFC，实际为 ${files.length}`)
+  for (const filename of files) {
+    const relative = path.relative(srcRoot, filename)
     const { descriptor, errors } = parse(fs.readFileSync(filename, 'utf8'), { filename })
-    assert.equal(errors.length, 0)
+    assert.equal(errors.length, 0, `${relative} parse failed`)
     const script = compileScript(descriptor, { id: relative })
     const result = compileTemplate({ source: descriptor.template.content, filename, id: relative, compilerOptions: { bindingMetadata: script.bindings } })
     assert.equal(result.errors.length, 0, relative)
   }
-  const source = fs.readFileSync(path.join(__dirname, '../src/components/SentenceItem.vue'), 'utf8')
+  const source = fs.readFileSync(path.join(srcRoot, 'components/SentenceItem.vue'), 'utf8')
   assert.doesNotMatch(source, /model_ids/)
   assert.doesNotMatch(source, /hit_texts/)
   assert.match(source, /sentence\.rules/)

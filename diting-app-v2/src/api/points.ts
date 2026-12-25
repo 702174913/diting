@@ -16,6 +16,16 @@ export function checkin(token: string): Promise<PointsSummary> {
   return request<PointsSummary>({ url: '/api/client/points/checkin', method: 'POST', token })
 }
 
+/** 上报积分到期订阅授权：前端调用 wx.requestSubscribeMessage 后上报 */
+export function reportExpirySubscription(subscribed: boolean, token: string): Promise<null> {
+  return request<null>({
+    url: '/api/client/points/expiry-subscription',
+    method: 'POST',
+    token,
+    data: { subscribed },
+  })
+}
+
 /** 积分明细：direction = all / income / consume */
 export function fetchPointTransactions(
   token: string,

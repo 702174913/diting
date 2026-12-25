@@ -2,7 +2,7 @@
  * 质检记录映射层：把新后端（/api/client/qc/**）的响应整理成页面用的
  * TaskItem / ReportDetail / AssetItem。只搬运后端给出的内容，不推断规则名或评分。
  */
-import { ApiError, BASE_URL, unwrapEnvelope } from './request'
+import { ApiError, BASE_URL, request, unwrapEnvelope } from './request'
 import {
   createReportToken,
   fetchAnalyzeDetail,
@@ -143,7 +143,27 @@ interface ViolationLike {
   segments: number[] | null
   status: string | null
   source: string | null
+  sourceText?: string | null
   basis?: string
+}
+
+/** 历史数据里仍可能是「弹框P1=其他时间」这类原始文案，展示层兜底转成自然语言（仅匹配 BE-05 明确肯定选项） */
+const POPUP_SOURCE_PATTERNS: [RegExp, string][] = [
+  [/^弹框P1=其他时间$/, '用户确认对方在非合理时间段进行催收'],
+  [/^弹框P2=超过6次$/, '用户确认单日催收次数超过6次'],
+  [/^弹框P3=不是$/, '用户确认非债务人本人'],
+  [/^弹框P4=是$/, '用户确认债务逾期超过3个月'],
+  [/^弹框P5=是$/, '用户确认对方使用私人手机号码催收'],
+]
+
+function humanizePopupText(text: string): string {
+  const trimmed = text.trim()
+  for (const [pattern, replacement] of POPUP_SOURCE_PATTERNS) {
+    if (pattern.test(trimmed)) {
+      return replacement
+    }
+  }
+  return text
 }
 
 /** violations 与 popupResult.decisions 统一成一种「要留意」条目 */
@@ -156,10 +176,12 @@ function flattenFindings(task: AnalyzeResponse): ViolationLike[] {
         code: violation.code,
         name: violation.name,
         count: violation.count ?? 0,
-        evidenceList: violation.evidenceList ?? [],
+        evidenceList: (violation.evidenceList ?? []).map(humanizePopupText),
         segments: violation.segments ?? null,
         status: violation.status,
         source: violation.source,
+        sourceText: violation.sourceText ?? undefined,
+        basis: violation.popupBasis || undefined,
       })
     }
   }
@@ -176,11 +198,12 @@ function flattenFindings(task: AnalyzeResponse): ViolationLike[] {
         code: decision.code,
         name: decision.ruleName,
         count: 1,
-        evidenceList: decision.evidence ?? [],
+        evidenceList: (decision.evidence ?? []).map(humanizePopupText),
         segments: null,
         status: decision.status,
         source: '弹框',
-        basis: decision.basis || undefined,
+        sourceText: decision.sourceText ?? undefined,
+        basis: decision.basis ? humanizePopupText(decision.basis) : undefined,
       })
     }
   }
@@ -241,12 +264,18 @@ function buildMatches(task: AnalyzeResponse): MatchItem[] {
   const ocrText = task.ocrText ?? ''
   return findings.map((finding, index) => {
     const { source, quotes } = resolveMatchedQuotes(finding, segments, ocrText)
-    const fallbackContent = finding.evidenceList[0] ?? finding.basis ?? finding.name
+    const fallbackContent = finding.evidenceList[0] || finding.basis || finding.name
+    const sourceText = finding.sourceText?.trim()
+    const isPopup = Boolean(finding.source?.includes('弹框'))
+    // 弹框来源已经作为顶部标签展示时，正文不再重复同一句来源，优先展示依据说明
+    const contentText = isPopup && sourceText && fallbackContent.trim() === sourceText
+      ? (finding.basis || '')
+      : fallbackContent
     return {
       id: index + 1,
       source,
       speaker: quotes[0]?.speaker ?? '未知',
-      content: quotes.length > 0 ? quotes.map(q => q.text).join('\n') : fallbackContent,
+      content: quotes.length > 0 ? quotes.map(q => q.text).join('\n') : contentText,
       hitTexts: finding.evidenceList,
       quotes: quotes.length > 0 ? quotes : undefined,
       rules: [{
@@ -256,7 +285,7 @@ function buildMatches(task: AnalyzeResponse): MatchItem[] {
         violationName: finding.name,
         provisions: [],
       }],
-      label: finding.source === '弹框' ? '弹框确认' : undefined,
+      label: isPopup ? (sourceText || '弹框确认') : undefined,
     }
   })
 }
@@ -336,12 +365,19 @@ export async function fetchReport(id: number, token: string, _version?: number):
   const published = completed && task.qcResult !== null && task.qcResult !== undefined
   const sentences = buildSentences(task)
   const matches = buildMatches(task)
-  const violationCount = matches.length
+  const flaggedCount = matches.length
+  const qcViolations = task.qcResult?.violations
+  const violationCount = Array.isArray(qcViolations)
+    ? qcViolations.length
+    : matches.filter(item => item.rules[0]?.violationType !== 'no_violation').length
   const reportStatus = published ? 'PUBLISHED' : task.status === 'FAILED' ? 'FAILED' : 'ANALYZING'
-  const speakerMapping = Object.entries(task.speakerMapping ?? {}).map(([speakerId, role]): SpeakerRole => ({
-    speakerId: Number(speakerId),
-    role: role === 'agent' ? 'AGENT' : role === 'customer' ? 'CUSTOMER' : 'UNKNOWN',
-  }))
+  const speakerMapping = Object.entries(task.speakerMapping ?? {})
+    .filter(([speakerId]) => /^\d+$/.test(speakerId))
+    .map(([speakerId, role]): SpeakerRole => ({
+      speakerId: Number(speakerId),
+      role: role === 'agent' ? 'AGENT' : role === 'customer' ? 'CUSTOMER' : 'UNKNOWN',
+    }))
+  const audioAvailable = Boolean((task.transcriptSegments?.length ?? 0) > 0 || !task.ocrText?.trim())
   return {
     id: task.id,
     taskId: String(task.id),
@@ -357,14 +393,14 @@ export async function fetchReport(id: number, token: string, _version?: number):
     speakerMapping,
     rolesConfirmed: !task.needsSpeakerMapping,
     sentenceCount: sentences.length,
-    flaggedCount: violationCount,
+    flaggedCount,
     violationCount,
     riskScore: null,
     complianceScore: null,
     threshold: null,
     riskFlagged: false,
     publishedAt: published ? task.updatedAt : null,
-    audioAvailable: true,
+    audioAvailable,
     notes: [],
     sentences,
     violations: [],
@@ -433,24 +469,47 @@ export async function fetchExportPdfBytes(id: number, token: string): Promise<Ui
     }
     return bytes
   }
-  const bytes = await readFileBytes(await downloadToTemp(url))
+  const bytes = await readFileBytes(await downloadToTemp(url, token))
   if (startsWithPdf(bytes)) {
     return bytes
   }
-  let body: unknown
-  try {
-    const text = decodeURIComponent(Array.from(bytes, byte => `%${byte.toString(16).padStart(2, '0')}`).join(''))
-    body = JSON.parse(text)
+  const body = tryDecodeJsonEnvelope(bytes)
+  if (body !== undefined) {
+    unwrapEnvelope(body, 200, token)
   }
-  catch {
-    throw new ApiError(500, '导出接口未返回 PDF 文件')
-  }
-  unwrapEnvelope(body, 200, token)
   throw new ApiError(500, '导出接口未返回 PDF 文件')
 }
 
+const MAX_JSON_ERROR_BYTES = 64 * 1024
+
 function startsWithPdf(bytes: Uint8Array): boolean {
   return String.fromCharCode(...bytes.slice(0, 5)) === '%PDF-'
+}
+
+/** 仅当响应体不超过 64KB 且首个非空白字节为 `{` 时尝试按 JSON 错误信封解析，避免整包 HTML/二进制卡死主线程 */
+function tryDecodeJsonEnvelope(bytes: Uint8Array): unknown | undefined {
+  if (bytes.length === 0 || bytes.length > MAX_JSON_ERROR_BYTES) {
+    return undefined
+  }
+  let first = -1
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]
+    if (b === 0x20 || b === 0x09 || b === 0x0A || b === 0x0D) {
+      continue
+    }
+    first = b
+    break
+  }
+  if (first !== 0x7B) {
+    return undefined
+  }
+  try {
+    const text = decodeURIComponent(Array.from(bytes, byte => `%${byte.toString(16).padStart(2, '0')}`).join(''))
+    return JSON.parse(text)
+  }
+  catch {
+    return undefined
+  }
 }
 
 function fileSystem() {
@@ -458,6 +517,8 @@ function fileSystem() {
     getFileSystemManager?: () => {
       readFile: (options: {
         filePath: string
+        position?: number
+        length?: number
         success: (res: { data: ArrayBuffer }) => void
         fail: () => void
       }) => void
@@ -465,7 +526,7 @@ function fileSystem() {
   }).getFileSystemManager?.()
 }
 
-function readFileBytes(filePath: string): Promise<Uint8Array> {
+function readFileBytes(filePath: string, length?: number): Promise<Uint8Array> {
   const fs = fileSystem()
   if (!fs?.readFile) {
     return Promise.reject(new ApiError(501, '当前平台暂不支持读取文件'))
@@ -473,18 +534,30 @@ function readFileBytes(filePath: string): Promise<Uint8Array> {
   return new Promise<Uint8Array>((resolve, reject) => {
     fs.readFile({
       filePath,
+      ...(length !== undefined ? { position: 0, length } : {}),
       success: res => resolve(new Uint8Array(res.data)),
       fail: () => reject(new ApiError(500, '读取文件失败，请重试')),
     })
   })
 }
 
-function downloadToTemp(url: string): Promise<string> {
+function downloadToTemp(url: string, token = ''): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     uni.downloadFile({
       url,
       success: (res) => {
         if (res.statusCode >= 400) {
+          if (res.tempFilePath) {
+            void readFileBytes(res.tempFilePath, MAX_JSON_ERROR_BYTES)
+              .then((bytes) => {
+                const body = tryDecodeJsonEnvelope(bytes)
+                unwrapEnvelope(body, res.statusCode, token)
+              })
+              .catch((error) => {
+                reject(error instanceof ApiError ? error : new ApiError(res.statusCode, '下载失败，请重试'))
+              })
+            return
+          }
           reject(new ApiError(res.statusCode, '下载失败，请重试'))
           return
         }
@@ -535,28 +608,34 @@ export async function validateDownloadedPdf(filePath: string, statusCode: number
     fs.readFile({ filePath, success: res => resolve(res.data), fail: () => reject(new ApiError(500, '读取 PDF 失败，请重试')) })
   })
   const bytes = new Uint8Array(data)
-  if (String.fromCharCode(...bytes.slice(0, 5)) === '%PDF-') {
+  if (startsWithPdf(bytes)) {
     return
   }
-  let body: unknown
-  try {
-    const text = decodeURIComponent(Array.from(bytes, byte => `%${byte.toString(16).padStart(2, '0')}`).join(''))
-    body = JSON.parse(text)
+  const body = tryDecodeJsonEnvelope(bytes)
+  if (body !== undefined) {
+    unwrapEnvelope(body, statusCode, token)
   }
-  catch {
-    throw new ApiError(500, '导出接口未返回 PDF 文件')
-  }
-  unwrapEnvelope(body, statusCode, token)
   throw new ApiError(500, '导出接口未返回 PDF 文件')
 }
 
-/* ---------- 删除 / 抹除（新后端未提供） ---------- */
+/* ---------- 删除 / 抹除 ---------- */
 
-/** 服务端是否支持自助删除/全部抹除；未开放时前端隐藏入口，避免点击后再报 501 */
+/** 服务端是否支持全部抹除（隐私页）；未开放时前端隐藏入口，避免点击后再报 501 */
 export const DELETION_SUPPORTED = false
 
-export function deleteRecording(_id: number, _token: string): Promise<{ deletionJobId: number, status: string }> {
-  return Promise.reject(new ApiError(501, '当前服务暂不支持删除记录'))
+/** 单条质检记录删除：已对接新后端 DELETE /api/client/qc/analyze/{id} */
+export const RECORD_DELETE_SUPPORTED = true
+
+export async function deleteRecording(id: number, token: string): Promise<{ deletionJobId: number, status: string }> {
+  const result = await request<{ deletionJobId?: number, status?: string } | null>({
+    url: `/api/client/qc/analyze/${id}`,
+    method: 'DELETE',
+    token,
+  })
+  return {
+    deletionJobId: result?.deletionJobId ?? id,
+    status: result?.status ?? 'DELETED',
+  }
 }
 
 export function fetchDeletion(_deletionJobId: number, _token: string): Promise<DeletionStatus> {

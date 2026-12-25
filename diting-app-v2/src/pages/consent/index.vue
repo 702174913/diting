@@ -28,18 +28,26 @@ const agreements = ref<AgreementItem[]>([])
 const loading = ref(true)
 const busy = ref(false)
 
-onLoad(async (query) => {
-  captureParentUserId(query)
+async function loadAgreements() {
+  loading.value = true
   try {
     agreements.value = await fetchAgreements()
+  }
+  catch {
+    agreements.value = []
   }
   finally {
     loading.value = false
   }
+}
+
+onLoad(async (query) => {
+  captureParentUserId(query)
+  await loadAgreements()
 })
 
 // #ifdef MP-WEIXIN
-onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
+onShareAppMessage(useShareContent('/pages/home/index', '递听 · 那段通话，有人替你再听一遍'))
 // #endif
 
 function openAgreement(key: string) {
@@ -92,6 +100,15 @@ async function agree() {
         if (!signed) {
           uni.showToast({ title: '微信登录失败，请稍后重试', icon: 'none' })
         }
+        else if (userStore.needsPhoneAuth) {
+          const prevRoute = getCurrentPages().slice(-2, -1)[0]?.route ?? ''
+          if (prevRoute === 'pages/phone-auth/index') {
+            leave()
+            return
+          }
+          uni.redirectTo({ url: '/pages/phone-auth/index' })
+          return
+        }
       }
     }
     leave()
@@ -137,7 +154,10 @@ function decline() {
         <text class="muted">正在载入协议…</text>
       </view>
       <view v-else-if="agreements.length === 0" class="art-empty">
-        <text class="muted">协议暂时取不到，请稍后重进；不会在你没看过条款时让你同意。</text>
+        <text class="muted">协议暂时取不到，请稍后重试；不会在你没看过条款时让你同意。</text>
+        <button class="btn btn-soft art-retry" @click="loadAgreements">
+          重新加载
+        </button>
       </view>
     </view>
 
@@ -266,6 +286,12 @@ function decline() {
 
 .art-empty {
   padding: 14px 0;
+  text-align: center;
+}
+
+.art-retry {
+  margin-top: 12px;
+  min-height: 40px;
 }
 
 .acts {

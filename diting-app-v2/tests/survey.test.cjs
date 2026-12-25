@@ -45,7 +45,7 @@ function uploadHarness(options = {}) {
   }
   const survey = loadUtil('utils/survey.ts')
   const chooseStub = {
-    MAX_IMAGES: 9,
+    MAX_IMAGES: 10,
     isImage: file => /\.(png|jpe?g|webp)$/i.test(file.name),
     chooseAudioFile: async () => null,
     chooseImages: async () => [],

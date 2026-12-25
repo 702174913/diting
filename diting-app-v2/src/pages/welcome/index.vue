@@ -11,6 +11,7 @@ import { computed, ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
 import GuideScreen from '@/components/GuideScreen.vue'
 import { markOnboarded } from '@/utils/onboard'
+import { hasFullAccess } from '@/utils/consentGate'
 import { IS_H5 } from '@/utils/platform'
 import { useUserStore } from '@/stores/user'
 import { useShareContent } from '@/utils/share'
@@ -18,7 +19,7 @@ import { useShareContent } from '@/utils/share'
 const userStore = useUserStore()
 
 // #ifdef MP-WEIXIN
-onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
+onShareAppMessage(useShareContent('/pages/home/index', '递听 · 那段通话，有人替你再听一遍'))
 // #endif
 
 const steps = [
@@ -50,9 +51,18 @@ function next() {
   current.value += 1
 }
 
-/** 记住「已介绍」：小程序静默登录，H5 未登录进入账号密码登录页，已登录/登录后回到来处 */
+/** 记住「已介绍」：仅在用户已同意条款时执行登录与授权引导，否则直接回到浏览态 */
 async function finish() {
   markOnboarded()
+  if (!hasFullAccess()) {
+    if (getCurrentPages().length > 1) {
+      uni.navigateBack()
+    }
+    else {
+      uni.switchTab({ url: '/pages/home/index' })
+    }
+    return
+  }
   if (!userStore.token) {
     if (IS_H5) {
       // #ifdef H5
@@ -66,6 +76,10 @@ async function finish() {
     catch {
       // 静默登录失败不阻断进入首页，后续功能入口会再次尝试登录
     }
+  }
+  if (!IS_H5 && userStore.needsPhoneAuth) {
+    uni.redirectTo({ url: '/pages/phone-auth/index' })
+    return
   }
   if (getCurrentPages().length > 1) {
     uni.navigateBack()
@@ -112,11 +126,6 @@ async function finish() {
     <button class="btn btn-main btn-block guide-go" @click="next">
       {{ primaryLabel }}
     </button>
-
-    <text class="note">
-      <text class="note-line">第一次免费。涉及你的录音，上传前会单独征求同意，</text>
-      <text class="note-line">任何时候都能撤回，也能一键删除。</text>
-    </text>
   </view>
 </template>
 
@@ -134,6 +143,12 @@ async function finish() {
   justify-content: flex-end;
   padding: 8px 22px 4px;
 }
+
+/* #ifdef MP-WEIXIN */
+.guide-skip {
+  margin-top: 36px;
+}
+/* #endif */
 
 .guide-skip {
   padding: 6px 4px;

@@ -76,7 +76,7 @@ test('H5 另存：fetch 字节流 → Blob 同源下载；兑底才把地址交�
   const fallback = code.match(/function saveViaUrl[\s\S]*?\n\}/)?.[0] ?? ''
 
   assert.match(primary, /await fetch\(url, \{ credentials: 'omit' \}\)/)
-  assert.match(primary, /URL\.createObjectURL\(await res\.blob\(\)\)/)
+  assert.match(primary, /URL\.createObjectURL\(new Blob\(\[bytes\], \{ type: 'application\/pdf' \}\)\)/)
   assert.match(primary, /URL\.revokeObjectURL/)
   assert.match(primary, /saveViaUrl\(objectUrl, fileName\)/)
 

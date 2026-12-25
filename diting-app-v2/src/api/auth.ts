@@ -3,7 +3,7 @@
  * 账号密码登录/注册仅 H5 使用；微信小程序使用 /api/client/auth/wechat-login。
  * 登录与注册为公共接口（无需 Bearer）；JWT 有效期 7200 秒，过期后重新登录。
  */
-import { request } from './request'
+import { ApiError, request } from './request'
 import type { LoginData, LoginResult, UserInfo, UserResponse } from '@/types/api'
 import { clearInviteCode, getInviteCode } from '@/utils/referral'
 
@@ -18,6 +18,9 @@ function toUserInfo(user: UserResponse): UserInfo {
     hasWechat: false,
     pointsBalance: user.pointsBalance,
     inviteCode: user.inviteCode,
+    phoneBound: user.phoneBound ?? Boolean(user.phone),
+    needPhoneAuth: user.needPhoneAuth ?? false,
+    expirySubscribeEnabled: user.expirySubscribeEnabled ?? false,
   }
 }
 
@@ -36,7 +39,7 @@ export async function loginByPassword(username: string, password: string): Promi
  * code 为 wx.login 临时凭证；首次登录由服务端自动建号，inviteCode 仅在首次登录时绑定邀请关系。
  * 返回结构与账号密码登录一致（LoginResponse）。
  */
-export async function loginByWechat(code: string, inviteCode?: string): Promise<LoginResult> {
+export async function loginByWechat(code: string, inviteCode?: string, phoneCode?: string): Promise<LoginResult> {
   const data = await request<LoginData>({
     url: '/api/client/auth/wechat-login',
     method: 'POST',
@@ -44,9 +47,21 @@ export async function loginByWechat(code: string, inviteCode?: string): Promise<
     data: {
       code,
       inviteCode: inviteCode?.trim() || undefined,
+      phoneCode: phoneCode?.trim() || undefined,
     },
   })
   return { token: data.token, userInfo: toUserInfo(data.user), isNewUser: false }
+}
+
+/** 已登录微信用户单独完成手机号授权绑定：POST /api/client/auth/wechat-phone */
+export async function bindWechatPhone(phoneCode: string, token: string): Promise<UserInfo> {
+  const user = await request<UserResponse>({
+    url: '/api/client/auth/wechat-phone',
+    method: 'POST',
+    token,
+    data: { phoneCode: phoneCode.trim() },
+  })
+  return toUserInfo(user)
 }
 
 export interface RegisterExtras {
@@ -83,8 +98,14 @@ export async function registerAccount(
   // 归因只提交一次：注册成功即清除本地邀请码
   clearInviteCode()
   // 注册成功后直接用同一组凭据登录，拿到 JWT 与完整用户信息
-  const login = await loginByPassword(username, password)
-  return { token: login.token, userInfo: toUserInfo(user), isNewUser: true }
+  try {
+    const login = await loginByPassword(username, password)
+    return { token: login.token, userInfo: login.userInfo ?? toUserInfo(user), isNewUser: true }
+  }
+  catch {
+    // 使用非 0 错误码，避免 errors.ts 的 messageOf 把 code=0 覆盖成通用「网络不稳定」文案
+    throw new ApiError(500, '账号已注册成功，自动登录失败，请直接登录', 'REGISTER_AUTO_LOGIN_FAILED')
+  }
 }
 
 /** 当前用户：GET /api/client/user/me */

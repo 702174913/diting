@@ -28,15 +28,22 @@ const parts = computed(() => {
   const valid = (highlights ?? [])
     .filter(range => range.start >= 0 && range.end <= text.length && range.start < range.end)
     .sort((a, b) => a.start - b.start)
-  if (valid.length === 0) {
+  const merged: { start: number, end: number }[] = []
+  for (const range of valid) {
+    const previous = merged[merged.length - 1]
+    if (previous && range.start <= previous.end) {
+      previous.end = Math.max(previous.end, range.end)
+    }
+    else {
+      merged.push({ start: range.start, end: range.end })
+    }
+  }
+  if (merged.length === 0) {
     return [{ text, hit: false }]
   }
   const segments: { text: string, hit: boolean }[] = []
   let cursor = 0
-  for (const range of valid) {
-    if (range.start < cursor) {
-      continue
-    }
+  for (const range of merged) {
     if (range.start > cursor) {
       segments.push({ text: text.slice(cursor, range.start), hit: false })
     }

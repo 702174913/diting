@@ -9,6 +9,7 @@ import { changePassword, updateProfile } from '@/api/auth'
 import type { UserInfo } from '@/types/api'
 import { messageOf } from '@/utils/errors'
 import { bindInput, validateOptionalEmail, validateOptionalPhone } from '@/utils/accountForm'
+import { IS_H5 } from '@/utils/platform'
 
 const props = defineProps<{
   visible: boolean
@@ -31,18 +32,38 @@ const newPassword = ref('')
 const confirmPassword = ref('')
 const busy = ref(false)
 const errorText = ref('')
+let dirty = false
+/** 小程序端手机号由微信授权绑定，修改资料时不允许修改；仅 H5 端可编辑 */
+const phoneEditable = IS_H5
 
-const onNicknameInput = bindInput(v => (nickname.value = v))
-const onPhoneInput = bindInput(v => (phone.value = v))
-const onEmailInput = bindInput(v => (email.value = v))
+const onNicknameInput = bindInput((v) => {
+  dirty = true
+  nickname.value = v
+})
+const onPhoneInput = bindInput((v) => {
+  dirty = true
+  phone.value = v
+})
+const onEmailInput = bindInput((v) => {
+  dirty = true
+  email.value = v
+})
 const onOldPasswordInput = bindInput(v => (oldPassword.value = v))
 const onNewPasswordInput = bindInput(v => (newPassword.value = v))
 const onConfirmPasswordInput = bindInput(v => (confirmPassword.value = v))
+
+function close() {
+  if (busy.value) {
+    return
+  }
+  emit('close')
+}
 
 watch(() => [props.visible, props.mode] as const, ([open]) => {
   if (!open) {
     return
   }
+  dirty = false
   errorText.value = ''
   if (props.mode === 'profile') {
     nickname.value = props.userInfo?.nickname ?? ''
@@ -56,6 +77,15 @@ watch(() => [props.visible, props.mode] as const, ([open]) => {
   }
 })
 
+watch(() => props.userInfo, (info) => {
+  if (!props.visible || props.mode !== 'profile' || dirty || !info) {
+    return
+  }
+  nickname.value = info.nickname ?? ''
+  phone.value = info.phone ?? ''
+  email.value = info.email ?? ''
+})
+
 async function submitProfile() {
   if (busy.value || !props.token) {
     return
@@ -67,7 +97,7 @@ async function submitProfile() {
     errorText.value = '昵称不能超过 32 个字符'
     return
   }
-  const contactError = validateOptionalPhone(phoneVal) || validateOptionalEmail(emailVal)
+  const contactError = (phoneEditable && validateOptionalPhone(phoneVal)) || validateOptionalEmail(emailVal)
   if (contactError) {
     errorText.value = contactError
     return
@@ -77,10 +107,13 @@ async function submitProfile() {
   try {
     const updated = await updateProfile(props.token, {
       nickname: nick,
-      phone: phoneVal,
+      ...(phoneEditable ? { phone: phoneVal } : {}),
       email: emailVal,
     })
-    emit('profileUpdated', updated)
+    dirty = false
+    if (props.visible) {
+      emit('profileUpdated', updated)
+    }
   }
   catch (error) {
     errorText.value = messageOf(error)
@@ -113,7 +146,9 @@ async function submitPassword() {
     oldPassword.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
-    emit('passwordChanged')
+    if (props.visible) {
+      emit('passwordChanged')
+    }
   }
   catch (error) {
     errorText.value = messageOf(error)
@@ -135,13 +170,13 @@ function submit() {
 
 <template>
   <view v-if="visible" class="mask">
-    <view class="backdrop" @click="emit('close')" @touchmove.stop.prevent />
+    <view class="backdrop" @click="close" @touchmove.stop.prevent />
     <view class="sheet" @click.stop>
       <view class="head" @touchmove.stop.prevent>
         <text class="title">
           {{ mode === 'profile' ? '修改个人资料' : '修改密码' }}
         </text>
-        <text class="close" role="button" tabindex="0" @click="emit('close')">
+        <text class="close" role="button" tabindex="0" @click="close">
           关闭
         </text>
       </view>
@@ -156,18 +191,22 @@ function submit() {
             class="input"
             type="text"
             maxlength="32"
+            cursor-spacing="24"
             placeholder="想被怎么称呼"
             @input="onNicknameInput"
           >
           <text class="label">
-            手机号（选填）
+            {{ phoneEditable ? '手机号（选填）' : '手机号' }}
           </text>
           <input
             v-model="phone"
             class="input"
+            :class="{ 'input-disabled': !phoneEditable }"
             type="text"
             maxlength="11"
-            placeholder="11 位手机号，可留空"
+            cursor-spacing="24"
+            :disabled="!phoneEditable"
+            :placeholder="phoneEditable ? '11 位手机号，可留空' : '小程序端不支持修改手机号'"
             @input="onPhoneInput"
           >
           <text class="label">
@@ -178,6 +217,7 @@ function submit() {
             class="input"
             type="text"
             maxlength="100"
+            cursor-spacing="24"
             placeholder="常用邮箱，可留空"
             @input="onEmailInput"
           >
@@ -193,6 +233,7 @@ function submit() {
             type="password"
             password
             maxlength="64"
+            cursor-spacing="24"
             placeholder="输入当前密码"
             @input="onOldPasswordInput"
           >
@@ -205,6 +246,7 @@ function submit() {
             type="password"
             password
             maxlength="64"
+            cursor-spacing="24"
             placeholder="输入新密码"
             @input="onNewPasswordInput"
           >
@@ -217,6 +259,7 @@ function submit() {
             type="password"
             password
             maxlength="64"
+            cursor-spacing="24"
             placeholder="再次输入新密码"
             @input="onConfirmPasswordInput"
             @confirm="submit"
@@ -244,7 +287,7 @@ function submit() {
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 110;
+  z-index: 1000;
   display: flex;
   align-items: flex-end;
 }
@@ -318,6 +361,11 @@ function submit() {
   background: #fdfbf8;
   border: 1px solid var(--line);
   border-radius: 10px;
+}
+
+.input-disabled {
+  color: var(--ink-3);
+  background: #f4f1ec;
 }
 
 .err {

@@ -5,7 +5,7 @@ import ConsentSheet from '@/components/ConsentSheet.vue'
 import type { ChosenFile } from '@/utils/choose'
 import { MAX_IMAGES, isImage } from '@/utils/choose'
 import type { QcCostEstimate } from '@/utils/pointsCost'
-import markOrb from '@/static/icons/mark-orb.png'
+import logo from '@/static/logo.png'
 
 const props = defineProps<{
   busy: boolean
@@ -31,15 +31,9 @@ const audioLabel = computed(() => props.busy
   : '选择录音')
 
 const steps = [
-  { no: '1', title: '完整转写', desc: '一句不落，方言和嘈杂环境也能处理' },
+  { no: '1', title: '完整转写', desc: '一句不落，部分方言和嘈杂环境也能处理' },
   { no: '2', title: '逐句比对', desc: '对照现行规范，把有问题的话标出来，写明依据' },
-  { no: '3', title: '给你一份记录', desc: '看得懂、拿得出手，可以连同原始录音一起用' },
-]
-const promises = [
-  '上传前会明确征求你同意，随时可以撤回',
-  '传输和存储全程加密',
-  '处理完一键彻底删除',
-  '不会拿去训练，不会给任何人看',
+  { no: '3', title: '给你一份记录', desc: '看得懂，可以连同原始录音一起用' },
 ]
 </script>
 
@@ -47,7 +41,7 @@ const promises = [
   <view class="selection">
     <view class="up">
       <view class="orb">
-        <image class="orb-img" :src="markOrb" mode="widthFix" />
+        <image class="orb-img" :src="logo" mode="aspectFit" />
       </view>
       <text class="up-h3">上传，然后交给我</text>
       <text class="up-p">录音和图片可以一起交，也可以只交一种。<text class="up-br" /><text>我会一句一句过一遍，把有问题的地方标出来。</text></text>
@@ -69,7 +63,7 @@ const promises = [
         </button>
       </view>
       <text v-if="busy && uploadPercent !== null" class="muted up-caption">已上传 {{ uploadPercent }}%</text>
-      <text v-else class="muted up-caption">支持 MP3/WAV/M4A 等音频（不超过 200MB）、JPG/PNG 等图片（单张不超过 10MB）；录音最多一段，图片最多 {{ MAX_IMAGES }} 张</text>
+      <text v-else class="muted up-caption">支持 MP3/WAV/M4A 等音频（单个录音文件不超过 20 分钟）、JPG/PNG 等图片（单张不超过 10MB）；单次录音文件最多 1 段，单次图片最多 {{ MAX_IMAGES }} 张</text>
 
       <view v-if="pendingFiles.length" class="picked">
         <view v-for="file in pendingFiles" :key="file.path" class="picked-row">
@@ -93,18 +87,11 @@ const promises = [
       </view>
     </view>
 
-    <view class="list">
-      <text class="list-t">关于你的录音</text>
-      <view v-for="(item, index) in promises" :key="item" class="li" :class="{ 'li-last': index === promises.length - 1 }">
-        <text class="li-k">✓</text>
-        <text class="li-t">{{ item }}</text>
-      </view>
-    </view>
-
     <ConsentSheet
       :visible="sheetVisible"
       :filename="pendingSummary"
       :cost-estimate="costEstimate"
+      :busy="busy"
       @confirm="emit('confirm')"
       @cancel="emit('cancel')"
     />
@@ -113,8 +100,11 @@ const promises = [
 
 <style scoped>
 .orb-img {
-  width: 42px;
-  height: 42px;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: #ffffff;
 }
 
 .up-br {

@@ -3,14 +3,21 @@
 import type { HitRule } from '@/types/api'
 
 defineProps<{ rules: HitRule[] }>()
+
+/** 规则名只展示中文名称：先去掉末尾英文状态后缀，再去掉前导规则编号（含复合编号与常见分隔符） */
+function ruleName(rule: HitRule): string {
+  return (rule.violationName || '')
+    .replace(/\s*·\s*[A-Za-z_]+\s*$/, '')
+    .replace(/^\s*[A-Za-z]\d+(?:[-_]\d+)?(?:\s*\/\s*[A-Za-z]\d+(?:[-_]\d+)?)*\s*[:：·\-]?\s*/, '')
+    .trim() || '命中规则'
+}
 </script>
 
 <template>
   <view v-if="rules.length" class="f-rules">
     <view v-for="rule in rules" :key="rule.modelId" class="f-rule">
       <text class="f-rule-name">
-        {{ rule.violationName || rule.serialNumber || '命中规则' }}
-        <text v-if="rule.violationType" class="f-rule-type">· {{ rule.violationType }}</text>
+        {{ ruleName(rule) }}
       </text>
       <view v-for="provision in rule.provisions" :key="provision.id" class="f-law">
         <text class="f-law-name">《{{ provision.name }}》{{ provision.which }}</text>
@@ -38,11 +45,6 @@ defineProps<{ rules: HitRule[] }>()
   font-size: 12.5px;
   font-weight: 600;
   color: #b05526;
-}
-
-.f-rule-type {
-  font-weight: 400;
-  color: var(--ink-3, #948b80);
 }
 
 .f-law {

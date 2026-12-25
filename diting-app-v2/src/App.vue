@@ -1,20 +1,42 @@
 <script setup lang="ts">
 import { onHide, onLaunch, onShow } from '@dcloudio/uni-app'
 import { useUserStore } from '@/stores/user'
+import { isJwtExpired } from '@/utils/jwt'
 import { captureParentUserId } from '@/utils/referral'
 
 onLaunch((options) => {
   // 分享进入时先接住邀请码，注册时作为 inviteCode 提交后端
   captureParentUserId(options?.query)
-  // 冷启动已有本地登录态时预拉用户信息，确保分享能带上本人的 inviteCode
+  // 冷启动已有未过期本地登录态时预拉用户信息，确保分享能带上本人的 inviteCode
   const userStore = useUserStore()
-  if (userStore.token && !userStore.userInfo) {
+  if (userStore.token && !isJwtExpired(userStore.token) && !userStore.userInfo) {
     void userStore.loadUserInfo().catch(() => {})
   }
+  // #ifdef MP-WEIXIN
+  const wxRuntime = (globalThis as unknown as {
+    wx?: {
+      onNeedPrivacyAuthorization?: (cb: (resolve: (result: { event: 'agree' | 'disagree' }) => void) => void) => void
+    }
+  }).wx
+  if (typeof wxRuntime?.onNeedPrivacyAuthorization === 'function') {
+    wxRuntime.onNeedPrivacyAuthorization((resolve) => {
+      uni.showModal({
+        title: '隐私保护提示',
+        content: '使用该功能前，请确认你已阅读并同意相关服务与隐私条款。',
+        confirmText: '同意',
+        cancelText: '暂不同意',
+        confirmColor: '#C96434',
+        success: res => resolve({ event: res.confirm ? 'agree' : 'disagree' }),
+        fail: () => resolve({ event: 'disagree' }),
+      })
+    })
+  }
+  // #endif
 })
 
-onShow(() => {
-  // 应用进入前台
+onShow((options?: { query?: Record<string, unknown> }) => {
+  // 暖启动从分享卡片进入其他页面时，也能及时捕获邀请码
+  captureParentUserId(options?.query)
 })
 
 onHide(() => {
@@ -23,7 +45,7 @@ onHide(() => {
 </script>
 
 <!--
-  全局主题：谛听 UI 方案 C「晨光 · 陪伴」
+  全局主题：递听 UI 方案 C「晨光 · 陪伴」
   定位：情绪安抚优先 / 上传转化最高 / 面向焦虑中的新用户
   策略：暖调、大留白、圆润、插画感，把「工具」变成「有人在场」。
   关键取舍：牺牲信息密度与权威感，换取信任与完成率。
@@ -338,40 +360,16 @@ page {
 }
 
 .orb {
-  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 112px;
   height: 112px;
   margin: 0 auto 20px;
-  border-radius: 50%;
-  background: linear-gradient(160deg, #fff4ea, #fbe3d0);
-  box-shadow: 0 10px 30px -12px rgba(201, 100, 52, 0.35);
-}
-
-.orb::before {
-  content: '';
-  position: absolute;
-  top: -10px;
-  right: -10px;
-  bottom: -10px;
-  left: -10px;
-  border-radius: 50%;
   border: 1.5px solid var(--warm-line);
-  animation: breathe 3.6s ease-in-out infinite;
-}
-
-@keyframes breathe {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 0.85;
-  }
-  50% {
-    transform: scale(1.06);
-    opacity: 0.35;
-  }
+  border-radius: 50%;
+  overflow: hidden;
 }
 
 .up-h3 {

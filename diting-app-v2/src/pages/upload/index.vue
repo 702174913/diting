@@ -1,13 +1,13 @@
 <script setup lang="ts">
 /**
  * Tab 2「上传」——转化最关键的一屏。
- * 定稿要求把「交出去会发生什么」讲在前面：三步说明 + 四条录音承诺，
+ * 定稿要求把「交出去会发生什么」讲在前面：三步说明，
  * 再给一个唯一的主行动按钮。
  *
  * 本页只负责「交出去」：弹框题目（后端下发）→ 同意条款 → 上传 → 提交质检，
  * 提交成功直接进 pages/report/detail 看进度。
  */
-import { onHide, onShareAppMessage } from '@dcloudio/uni-app'
+import { onHide, onShareAppMessage, onShow } from '@dcloudio/uni-app'
 import { computed, onUnmounted, ref } from 'vue'
 import StatusBar from '@/components/StatusBar.vue'
 import UploadSelection from '@/components/UploadSelection.vue'
@@ -38,15 +38,15 @@ import { estimateQcCost } from '@/utils/pointsCost'
 const userStore = useUserStore()
 
 // #ifdef MP-WEIXIN
-onShareAppMessage(useShareContent('/pages/home/index', '谛听 · 那段通话，有人替你再听一遍'))
+onShareAppMessage(useShareContent('/pages/home/index', '递听 · 那段通话，有人替你再听一遍'))
 // #endif
 
-/** 服务端录音最长时长（upload.audio.max-duration-seconds，默认 600 秒） */
-const MAX_AUDIO_SECONDS = 600
+/** 服务端录音最长时长（upload.audio.max-duration-seconds，默认 1200 秒 = 20 分钟） */
+const MAX_AUDIO_SECONDS = 1200
 
 const sheetVisible = ref(false)
 /**
- * 本次要提交的文件：录音最多一段，图片最多 9 张，两者可以一起交。
+ * 本次要提交的文件：录音最多一段，图片最多 10 张，两者可以一起交。
  * 数组里录音恒在最前，其余按下标即图片在记录里的顺序。
  */
 const pendingFiles = ref<ChosenFile[]>([])
@@ -83,7 +83,7 @@ const pendingSummary = computed(() => {
   return parts.join('，')
 })
 
-/** 纯图片任务时，OCR 文本默认按客服说话；这里允许提交前改成客户 */
+/** 纯图片任务时，OCR 文本默认按催收方说话；这里允许提交前改成被催收方 */
 const speaker = ref<'agent' | 'customer'>('agent')
 
 /** 录音恒在最前，图片保持原有顺序；两类同批提交，互不覆盖。 */
@@ -95,22 +95,35 @@ function canChangeFiles() {
   return !busy.value
 }
 
+function routeToPhoneAuth() {
+  if (typeof userStore.routeToPhoneAuth === 'function') {
+    userStore.routeToPhoneAuth({ force: true })
+  }
+  else {
+    uni.navigateTo({ url: '/pages/phone-auth/index' })
+  }
+}
+
 /** 选录音：替换已选的那一段，已选图片照旧带上，两类可以一起交 */
 async function chooseFile() {
   if (!canChangeFiles() || !ensureConsent() || !requireH5Login(userStore.token, 'upload')) {
     return
   }
-  // #ifndef H5
-  const signed = await userStore.ensureLogin()
-  if (!signed) {
-    uni.showToast({ title: '请先登录后再上传', icon: 'none' })
-    return
-  }
-  // #endif
-  // H5 文件选择器必须在点击事件的用户激活期内立即打开，不能先 await 网络预检。
   let file: ChosenFile | null = null
   busy.value = true
   try {
+    // #ifndef H5
+    const signed = await userStore.ensureLogin()
+    if (!signed) {
+      uni.showToast({ title: '请先登录后再上传', icon: 'none' })
+      return
+    }
+    if (userStore.needsPhoneAuth) {
+      routeToPhoneAuth()
+      return
+    }
+    // #endif
+    // H5 文件选择器必须在点击事件的用户激活期内立即打开，不能先 await 网络预检。
     file = await chooseAudioFile()
     uploadStage.value = '正在检查录音时长…'
     validateAudioFile(file)
@@ -137,40 +150,48 @@ async function chooseFile() {
   }
 }
 
-/** 选图片：最多 9 张，可多选；与已选图片合并（重复路径只留一份），已选录音照旧保留 */
+/** 选图片：最多 10 张，可多选；与已选图片合并（重复路径只留一份），已选录音照旧保留 */
 async function chooseImageFiles() {
   if (!canChangeFiles() || !ensureConsent() || !requireH5Login(userStore.token, 'upload')) {
     return
   }
-  // #ifndef H5
-  const signed = await userStore.ensureLogin()
-  if (!signed) {
-    uni.showToast({ title: '请先登录后再上传', icon: 'none' })
-    return
-  }
-  // #endif
-  const slots = MAX_IMAGES - imageSelected.value.length
-  if (slots <= 0) {
-    uni.showToast({ title: `一次最多 ${MAX_IMAGES} 张图片`, icon: 'none' })
-    return
-  }
+  busy.value = true
   try {
+    // #ifndef H5
+    const signed = await userStore.ensureLogin()
+    if (!signed) {
+      uni.showToast({ title: '请先登录后再上传', icon: 'none' })
+      return
+    }
+    if (userStore.needsPhoneAuth) {
+      routeToPhoneAuth()
+      return
+    }
+    // #endif
+    const slots = MAX_IMAGES - imageSelected.value.length
+    if (slots <= 0) {
+      uni.showToast({ title: `一次最多 ${MAX_IMAGES} 张图片`, icon: 'none' })
+      return
+    }
     const files = await chooseImages(slots)
     const merged = [...imageSelected.value]
     for (const file of files) {
-      if (merged.some(item => item.path === file.path || (item.name === file.name && item.size === file.size))) {
+      if (merged.length >= MAX_IMAGES || merged.some(item => item.path === file.path || (item.name === file.name && item.size === file.size))) {
         releaseChosenFile(file)
       }
       else {
         merged.push(file)
       }
     }
-    pendingFiles.value = composePending(audioSelected.value, merged)
+    pendingFiles.value = composePending(audioSelected.value, merged.slice(0, MAX_IMAGES))
   }
   catch (error) {
     if (error instanceof Error && error.message !== '已取消选择' && error.message) {
       uni.showToast({ title: error.message, icon: 'none' })
     }
+  }
+  finally {
+    busy.value = false
   }
 }
 
@@ -183,7 +204,7 @@ async function checkAudioLimit(file: ChosenFile) {
     }
     file.durationMs = duration
     if (duration > MAX_AUDIO_SECONDS * 1000) {
-      uni.showToast({ title: `录音超过 ${MAX_AUDIO_SECONDS} 秒上限，请换一段`, icon: 'none' })
+      uni.showToast({ title: `录音超过 ${MAX_AUDIO_SECONDS / 60} 分钟上限，请换一段`, icon: 'none' })
       return false
     }
     return true
@@ -228,7 +249,10 @@ async function refreshPoints(token: string) {
     return
   }
   try {
-    pointsSummary.value = await fetchPoints(token)
+    const summary = await fetchPoints(token)
+    if (token === userStore.token) {
+      pointsSummary.value = summary
+    }
   }
   catch {
     // 积分概览拉不到时不阻断流程，提交时由服务端最终校验
@@ -236,16 +260,34 @@ async function refreshPoints(token: string) {
 }
 
 async function openSurvey() {
-  if (pendingFiles.value.length === 0 || !ensureConsent()) {
+  if (busy.value || pendingFiles.value.length === 0 || !ensureConsent() || !requireH5Login(userStore.token, 'upload')) {
     return
   }
+  // #ifndef H5
+  if (userStore.needsPhoneAuth) {
+    routeToPhoneAuth()
+    return
+  }
+  // #endif
   busy.value = true
   try {
     const [questions] = await Promise.all([
       fetchSurveyQuestions(userStore.token),
       refreshPoints(userStore.token),
     ])
+    if (pendingFiles.value.length === 0) {
+      return
+    }
     surveyQuestions.value = questions
+    // 题目或选项可能已更新：只保留仍然有效的旧选择，避免带着已不存在的选项提交
+    const nextAnswers: SurveyPicks = {}
+    for (const question of questions) {
+      const picked = surveyAnswers.value[question.id]
+      if (picked && question.options.some(option => option.key === picked)) {
+        nextAnswers[question.id] = picked
+      }
+    }
+    surveyAnswers.value = nextAnswers
     surveyVisible.value = true
   }
   catch {
@@ -286,6 +328,12 @@ async function confirmUpload() {
   if (!(await userStore.ensureLogin())) {
     busy.value = false
     uni.showToast({ title: '请先登录后再上传', icon: 'none' })
+    return
+  }
+  if (userStore.needsPhoneAuth) {
+    busy.value = false
+    sheetVisible.value = false
+    routeToPhoneAuth()
     return
   }
   const token = userStore.token
@@ -365,6 +413,7 @@ async function precheckPoints(files: ChosenFile[], token: string): Promise<boole
 }
 
 /** 待跳转的定时器：这段等待里页面可能已被切走，不能把人弹到另一页去 */
+let pageVisible = true
 let jumpTimer: ReturnType<typeof setTimeout> | null = null
 
 function cancelJump() {
@@ -376,9 +425,15 @@ function cancelJump() {
 
 /** 提示 + 跳转是一个动作：先给 toast 留出可见时间，再进新记录的详情页 */
 function scheduleOpenResult(id: number | null) {
+  if (!pageVisible) {
+    return
+  }
   cancelJump()
   jumpTimer = setTimeout(() => {
     jumpTimer = null
+    if (!pageVisible) {
+      return
+    }
     if (id && id > 0) {
       uni.navigateTo({ url: `/pages/report/detail?id=${id}` })
       return
@@ -388,9 +443,16 @@ function scheduleOpenResult(id: number | null) {
   }, 900)
 }
 
+onShow(() => {
+  pageVisible = true
+})
 // Tab 页切走不触发 onUnmounted：待跳转的定时器必须在这里撤掉
-onHide(cancelJump)
+onHide(() => {
+  pageVisible = false
+  cancelJump()
+})
 onUnmounted(() => {
+  pageVisible = false
   cancelJump()
   pendingFiles.value.forEach(releaseChosenFile)
 })
@@ -434,7 +496,7 @@ onUnmounted(() => {
           tabindex="0"
           @click="speaker = 'agent'"
         >
-          <text>客服</text>
+          <text>催收方</text>
         </view>
         <view
           class="speaker-opt"
@@ -443,7 +505,7 @@ onUnmounted(() => {
           tabindex="0"
           @click="speaker = 'customer'"
         >
-          <text>客户</text>
+          <text>被催收方</text>
         </view>
       </view>
     </view>
@@ -463,7 +525,7 @@ onUnmounted(() => {
     </view>
 
     <text class="note">
-      <text class="note-line">谛听不评价你的债务本身，</text>
+      <text class="note-line">递听不评价你的债务本身，</text>
       <text class="note-line">只判断通话里的话有没有说错。</text>
     </text>
 

@@ -38,6 +38,7 @@ const agreed = ref(false)
 const agreementList = ref<AgreementItem[]>([])
 const seenVersions = ref<Record<string, string>>({})
 const agreementsLoading = ref(false)
+const agreementsError = ref(false)
 
 onMounted(() => {
   if (registering.value) {
@@ -45,12 +46,23 @@ onMounted(() => {
   }
 })
 
+function resetTransientFields() {
+  username.value = ''
+  password.value = ''
+  nickname.value = ''
+  phone.value = ''
+  email.value = ''
+  inviteCode.value = getInviteCode() ?? ''
+  agreed.value = false
+  errorText.value = ''
+  registering.value = false
+}
+
 function close() {
   if (busy.value || props.standalone) {
     return
   }
-  password.value = ''
-  errorText.value = ''
+  resetTransientFields()
   emit('close')
 }
 
@@ -69,12 +81,16 @@ function toggleMode() {
 /** 注册前展示协议清单与版本快照；前端未加载完整时不允许勾选。 */
 async function loadAgreements() {
   agreementsLoading.value = true
+  agreementsError.value = false
+  errorText.value = ''
   try {
     const [list, versions] = await Promise.all([fetchAgreements(), fetchAgreementVersions()])
     agreementList.value = list
     seenVersions.value = versions
+    agreementsError.value = list.length === 0 || Object.keys(versions).length !== list.length
   }
   catch (error) {
+    agreementsError.value = true
     errorText.value = messageOf(error)
   }
   finally {
@@ -155,11 +171,16 @@ async function submit() {
       })
       : await loginByPassword(name, secret)
     userStore.setLogin(result.token, result.userInfo)
-    password.value = ''
-    nickname.value = ''
-    phone.value = ''
-    email.value = ''
-    inviteCode.value = ''
+    if (props.standalone) {
+      password.value = ''
+      nickname.value = ''
+      phone.value = ''
+      email.value = ''
+      inviteCode.value = ''
+    }
+    else {
+      resetTransientFields()
+    }
     emit('success')
   }
   catch (error) {
@@ -175,12 +196,17 @@ async function submit() {
   <view v-if="visible" class="auth-mask" :class="{ 'auth-page': standalone }">
     <view v-if="!standalone" class="auth-backdrop" @click="close" @touchmove.stop.prevent />
     <view class="auth-sheet" @click.stop>
-      <view class="auth-head">
+      <view v-if="!standalone" class="auth-head" @touchmove.stop.prevent>
         <text class="auth-kicker">
-          谛听 · 你的记录
+          递听 · 你的记录
         </text>
-        <text v-if="!standalone" class="auth-close" role="button" tabindex="0" @click="close">
+        <text class="auth-close" role="button" tabindex="0" @click="close">
           关闭
+        </text>
+      </view>
+      <view v-else class="auth-head">
+        <text class="auth-kicker">
+          递听 · 你的记录
         </text>
       </view>
       <scroll-view :scroll-y="!standalone" class="auth-body">
@@ -201,6 +227,7 @@ async function submit() {
             class="auth-input auth-input-nickname"
             type="text"
             maxlength="32"
+            cursor-spacing="24"
             placeholder="想被怎么称呼"
             @input="onNicknameInput"
           >
@@ -212,6 +239,7 @@ async function submit() {
             class="auth-input auth-input-username"
             type="text"
             maxlength="32"
+            cursor-spacing="24"
             autocomplete="username"
             placeholder="输入你的账号"
             @input="onUsernameInput"
@@ -225,6 +253,7 @@ async function submit() {
             type="password"
             password
             maxlength="64"
+            cursor-spacing="24"
             :autocomplete="registering ? 'new-password' : 'current-password'"
             placeholder="输入密码"
             @input="onPasswordInput"
@@ -239,6 +268,7 @@ async function submit() {
             class="auth-input auth-input-phone"
             type="text"
             maxlength="11"
+            cursor-spacing="24"
             placeholder="11 位手机号，可不填"
             @input="onPhoneInput"
           >
@@ -251,6 +281,7 @@ async function submit() {
             class="auth-input auth-input-email"
             type="text"
             maxlength="100"
+            cursor-spacing="24"
             placeholder="常用邮箱，可不填"
             @input="onEmailInput"
           >
@@ -263,6 +294,7 @@ async function submit() {
             class="auth-input auth-input-invite"
             type="text"
             maxlength="32"
+            cursor-spacing="24"
             placeholder="好友分享的邀请码，可不填"
             @input="onInviteCodeInput"
           >
@@ -271,16 +303,24 @@ async function submit() {
           </text>
           <view v-if="registering" class="auth-consent">
             <view
-              class="auth-checkbox"
-              :class="{ checked: agreed }"
+              class="auth-check-hit"
               role="checkbox"
               :aria-checked="agreed"
+              :aria-disabled="agreementsLoading || agreementList.length === 0 || Object.keys(seenVersions).length !== agreementList.length"
               tabindex="0"
               @click="toggleAgreement"
             >
-              <text v-if="agreed" class="auth-checkmark">
-                ✓
-              </text>
+              <view
+                class="auth-checkbox"
+                :class="{
+                  checked: agreed,
+                  disabled: agreementsLoading || agreementList.length === 0 || Object.keys(seenVersions).length !== agreementList.length,
+                }"
+              >
+                <text v-if="agreed" class="auth-checkmark">
+                  ✓
+                </text>
+              </view>
             </view>
             <text class="auth-consent-text">
               我已阅读并同意
@@ -292,8 +332,17 @@ async function submit() {
                   、
                 </text>
               </template>
-              <text v-if="agreementList.length === 0">
+              <text v-if="agreementList.length === 0 && !agreementsError">
                 用户协议（正在载入…）
+              </text>
+              <text
+                v-if="agreementsError && !agreementsLoading"
+                class="auth-link auth-retry"
+                role="button"
+                tabindex="0"
+                @click="loadAgreements"
+              >
+                重新加载协议
               </text>
             </text>
           </view>
@@ -316,7 +365,7 @@ async function submit() {
 .auth-mask {
   position: fixed;
   inset: 0;
-  z-index: 110;
+  z-index: 1000;
   display: flex;
   align-items: flex-end;
 }
@@ -457,23 +506,40 @@ async function submit() {
   margin-top: 14px;
 }
 
+.auth-check-hit {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin: -10px -4px -10px -10px;
+  cursor: pointer;
+}
+
 .auth-checkbox {
   box-sizing: border-box;
-  flex-shrink: 0;
   width: 18px;
   height: 18px;
-  margin-top: 1px;
   border: 1.5px solid var(--line-strong, #d8cfc2);
   border-radius: 4px;
   background: var(--bg);
   text-align: center;
   line-height: 16px;
-  cursor: pointer;
+}
+
+.auth-checkbox.disabled {
+  opacity: 0.45;
 }
 
 .auth-checkbox.checked {
   border-color: #a84f26;
   background: #a84f26;
+}
+
+.auth-retry {
+  margin-left: 6px;
+  text-decoration: underline;
 }
 
 .auth-checkmark {
